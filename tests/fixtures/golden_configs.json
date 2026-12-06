@@ -1,0 +1,3150 @@
+{
+  "anima": {
+    "condition_hidden_size": 1024,
+    "constraints": {
+      "max_height": 1536,
+      "max_transformer_tokens": 6144,
+      "max_width": 1536,
+      "multiple_of": 16
+    },
+    "default_guidance_scale": 4.0,
+    "default_steps": 20,
+    "latent_channels": 16,
+    "max_text_tokens": 512,
+    "model_name": "anima",
+    "model_type": "anima",
+    "patch_size": 2,
+    "qwen_embedding_size": 1024,
+    "recommended_resolutions": [
+      {
+        "height": 512,
+        "width": 512
+      },
+      {
+        "height": 640,
+        "width": 480
+      },
+      {
+        "height": 480,
+        "width": 640
+      },
+      {
+        "height": 640,
+        "width": 768
+      },
+      {
+        "height": 768,
+        "width": 640
+      },
+      {
+        "height": 416,
+        "width": 736
+      },
+      {
+        "height": 736,
+        "width": 416
+      },
+      {
+        "height": 1024,
+        "width": 1024
+      },
+      {
+        "height": 1280,
+        "width": 960
+      },
+      {
+        "height": 960,
+        "width": 1280
+      },
+      {
+        "height": 864,
+        "width": 1536
+      },
+      {
+        "height": 1536,
+        "width": 864
+      },
+      {
+        "height": 960,
+        "width": 1536
+      },
+      {
+        "height": 1536,
+        "width": 960
+      }
+    ],
+    "t5_embedding_size": 1024,
+    "t5_max_text_tokens": 512,
+    "t5xxl_token_embedding_path": "t5xxl_token_embedding.safetensors",
+    "text_cache_capacity": 512,
+    "text_encoder_hmm_path": "text_encoder/text_encoder___default__.hmm",
+    "text_prefill_length": 512,
+    "timestep_embedding": {
+      "cosine_first": true,
+      "embedding_dim": 2048,
+      "frequency_shift": 0.0,
+      "max_period": 10000,
+      "scale": 1.0
+    },
+    "token_embedding_path": "qwen_token_embedding.safetensors",
+    "tokenizer_qwen_dir": "prompt_tokenizer_qwen",
+    "tokenizer_t5_dir": "prompt_tokenizer_t5",
+    "transformer_buckets": [
+      {
+        "active_tokens_input": "active_tokens",
+        "dynamic_tokens": true,
+        "hmm_path": "transformer/transformer_dynamic_6144.hmm",
+        "max_position_height": 1536,
+        "max_position_width": 1536,
+        "tokens": 6144
+      }
+    ],
+    "vae_decoder_tiling": {
+      "tiles": [
+        {
+          "height": 512,
+          "hmm_path": "vae/vae_512x512.hmm",
+          "latent_overlap": 32,
+          "width": 512
+        }
+      ]
+    },
+    "vae_scale_factor": 8,
+    "weight_manifests": {
+      "text_encoder": "text_encoder/weights.bin.json",
+      "transformer": "transformer/weights.bin.json",
+      "vae": "vae/weights.bin.json"
+    }
+  },
+  "ernie_image_turbo": {
+    "constraints": {
+      "max_height": 1536,
+      "max_transformer_tokens": 6144,
+      "max_width": 1536,
+      "multiple_of": 16
+    },
+    "default_guidance_scale": 1.0,
+    "default_steps": 8,
+    "embedding_length": 3072,
+    "max_text_tokens": 512,
+    "model_name": "ernie_image_turbo",
+    "model_type": "ernie_image_turbo",
+    "recommended_resolutions": [
+      {
+        "height": 512,
+        "width": 512
+      },
+      {
+        "height": 640,
+        "width": 480
+      },
+      {
+        "height": 480,
+        "width": 640
+      },
+      {
+        "height": 640,
+        "width": 768
+      },
+      {
+        "height": 768,
+        "width": 640
+      },
+      {
+        "height": 416,
+        "width": 736
+      },
+      {
+        "height": 736,
+        "width": 416
+      },
+      {
+        "height": 1024,
+        "width": 1024
+      },
+      {
+        "height": 1280,
+        "width": 960
+      },
+      {
+        "height": 960,
+        "width": 1280
+      },
+      {
+        "height": 864,
+        "width": 1536
+      },
+      {
+        "height": 1536,
+        "width": 864
+      },
+      {
+        "height": 960,
+        "width": 1536
+      },
+      {
+        "height": 1536,
+        "width": 960
+      }
+    ],
+    "text_cache_capacity": 512,
+    "text_encoder_hmm_path": "text_encoder/text_encoder___default__.hmm",
+    "text_prefill_length": 256,
+    "token_embedding_path": "token_embedding.safetensors",
+    "tokenizer_dir": "tokenizer",
+    "transformer": {
+      "dynamic_tokens": true,
+      "hidden_size": 4096,
+      "in_channels": 128,
+      "patch_size": 1,
+      "rope_axes_dim": [
+        32,
+        48,
+        48
+      ],
+      "rope_theta": 256,
+      "text_in_dim": 3072,
+      "token_order": [
+        "text",
+        "image"
+      ]
+    },
+    "transformer_buckets": [
+      {
+        "active_image_tokens_input": "active_image_tokens",
+        "active_tokens_input": "active_tokens",
+        "dynamic_tokens": true,
+        "hmm_path": "transformer/transformer_dynamic_6144.hmm",
+        "token_order": [
+          "text",
+          "image"
+        ],
+        "tokens": 6144,
+        "total_tokens": 6656
+      }
+    ],
+    "vae_decoder_tiling": {
+      "tiles": [
+        {
+          "height": 512,
+          "hmm_path": "vae/vae_512x512.hmm",
+          "latent_overlap": 24,
+          "width": 512
+        }
+      ]
+    },
+    "vae_scale_factor": 16,
+    "weight_manifests": {
+      "text_encoder": "text_encoder/weights.bin.json",
+      "transformer": "transformer/weights.bin.json",
+      "vae": "vae/weights.bin.json"
+    }
+  },
+  "flux.2_klein_4b": {
+    "constraints": {
+      "max_height": 1536,
+      "max_transformer_tokens": 11776,
+      "max_width": 1536,
+      "multiple_of": 16
+    },
+    "default_guidance_scale": 1.0,
+    "default_steps": 4,
+    "embedding_length": 2560,
+    "max_text_tokens": 512,
+    "model_name": "flux_2_klein_4b",
+    "model_type": "flux.2_klein_4b",
+    "recommended_resolutions": [
+      {
+        "height": 512,
+        "width": 512
+      },
+      {
+        "height": 640,
+        "width": 480
+      },
+      {
+        "height": 480,
+        "width": 640
+      },
+      {
+        "height": 640,
+        "width": 768
+      },
+      {
+        "height": 768,
+        "width": 640
+      },
+      {
+        "height": 416,
+        "width": 736
+      },
+      {
+        "height": 736,
+        "width": 416
+      },
+      {
+        "height": 1024,
+        "width": 1024
+      },
+      {
+        "height": 1280,
+        "width": 960
+      },
+      {
+        "height": 960,
+        "width": 1280
+      },
+      {
+        "height": 864,
+        "width": 1536
+      },
+      {
+        "height": 1536,
+        "width": 864
+      },
+      {
+        "height": 960,
+        "width": 1536
+      },
+      {
+        "height": 1536,
+        "width": 960
+      }
+    ],
+    "text_cache_capacity": 512,
+    "text_encoder_hmm_path": "text_encoder/text_encoder___default__.hmm",
+    "text_in_dim": 7680,
+    "token_embedding_path": "token_embedding.safetensors",
+    "tokenizer_dir": "tokenizer",
+    "transformer_buckets": [
+      {
+        "active_image_tokens_input": "active_image_tokens",
+        "active_tokens_input": "active_tokens",
+        "dynamic_tokens": true,
+        "hmm_path": "transformer/transformer_11776.hmm",
+        "token_order": [
+          "text",
+          "image"
+        ],
+        "tokens": 11776,
+        "total_tokens": 12288
+      }
+    ],
+    "transformer_input_layout": "target_reference_packed",
+    "vae_decoder_tiling": {
+      "tiles": [
+        {
+          "height": 512,
+          "hmm_path": "vae/vae_512x512.hmm",
+          "packed_latent_overlap": 12,
+          "width": 512
+        },
+        {
+          "height": 768,
+          "hmm_path": "vae/vae_768x768.hmm",
+          "packed_latent_overlap": 16,
+          "width": 768
+        }
+      ]
+    },
+    "vae_encoder_tiling": {
+      "tiles": [
+        {
+          "height": 512,
+          "hmm_path": "vae_encoder/vae_encoder_512x512.hmm",
+          "packed_latent_overlap": 12,
+          "width": 512
+        },
+        {
+          "height": 768,
+          "hmm_path": "vae_encoder/vae_encoder_768x768.hmm",
+          "packed_latent_overlap": 16,
+          "width": 768
+        }
+      ]
+    },
+    "vae_scale_factor": 8,
+    "weight_manifests": {
+      "text_encoder": "text_encoder/weights.bin.json",
+      "transformer": "transformer/weights.bin.json",
+      "vae": "vae/weights.bin.json",
+      "vae_encoder": "vae_encoder/weights.bin.json"
+    }
+  },
+  "flux.3_image_klein": {
+    "abi_version": 5,
+    "default_guidance_scale": null,
+    "default_steps": 16,
+    "graph_io_dtype": "float16",
+    "image_condition": {
+      "aggregate_reference_tokens": 40960,
+      "max_reference_images": 10,
+      "max_total_pixels": 10485760,
+      "per_image_max_pixels": 1048576
+    },
+    "model_name": "flux3_klein",
+    "model_type": "flux.3_image_klein",
+    "prompt_upsampler": {
+      "accepts_full_scene_caption": true,
+      "included": false,
+      "required": true
+    },
+    "runtime": {
+      "source_config": "source_model_config.json",
+      "split_denoiser": "SplitDenoiser"
+    },
+    "scheduler": {
+      "alpha": 6.93,
+      "guidance": null,
+      "state_dtype": "float32",
+      "type": "flux3_flow_map"
+    },
+    "split_transformer": {
+      "buckets": {
+        "image": [
+          {
+            "component": "transformer_image_stream",
+            "hmm_path": "transformer/transformer_image_stream_67584.hmm",
+            "tokens": 67584
+          }
+        ],
+        "joint": [
+          {
+            "component": "transformer_joint",
+            "hmm_path": "transformer/transformer_joint_109568.hmm",
+            "tokens": 109568
+          }
+        ],
+        "output": [
+          {
+            "component": "transformer_output",
+            "hmm_path": "transformer/transformer_output_67584.hmm",
+            "tokens": 67584
+          }
+        ],
+        "reference": [
+          {
+            "component": "transformer_reference_stream",
+            "hmm_path": "transformer/transformer_reference_stream_40960.hmm",
+            "tokens": 40960
+          }
+        ],
+        "text": [
+          {
+            "component": "transformer_text_stream",
+            "hmm_path": "transformer/transformer_text_stream_1024.hmm",
+            "tokens": 1024
+          }
+        ]
+      },
+      "execution": "dynamic_prefix_v1",
+      "modality_indices": {
+        "image": 0,
+        "reference": 1,
+        "text": 2
+      },
+      "mode_slots": 64,
+      "modulation_layout": "B_mode_slots_hidden",
+      "packing": "valid_stream_rows_then_joint_tail_padding",
+      "selector_layout": "B_tokens_mode_slots",
+      "stream_outputs": [
+        "hidden_states",
+        "shift",
+        "scale",
+        "gate",
+        "time_vector"
+      ],
+      "token_order": [
+        "image",
+        "reference",
+        "text"
+      ]
+    },
+    "text_encoder": {
+      "execution": "masked_chunked_prefill_v1",
+      "head_dim": 128,
+      "hidden_size": 2560,
+      "input_sequence_length": 1024,
+      "max_text_tokens": 1024,
+      "output": "scaled_projected_text",
+      "output_dim": 3072,
+      "output_layers": [
+        4,
+        8,
+        12,
+        16,
+        20,
+        24,
+        28,
+        32
+      ],
+      "pad_multiple": 80,
+      "padding_position_id": 1,
+      "padding_side": "right",
+      "projection_residual_scale": 256.0,
+      "rope_theta": 5000000,
+      "source_feature_dim": 20480,
+      "token_embedding": "token_embedding.safetensors",
+      "tokenizer_path": "tokenizer",
+      "uses_kv_cache": true,
+      "uses_vision": false
+    },
+    "text_encoder_hmm_path": "text_encoder/text_encoder___default__.hmm",
+    "transformer": {
+      "attention": "bidirectional",
+      "attention_mask": {
+        "format": "additive",
+        "layout": "B11K",
+        "masked": -65504,
+        "visible": 0
+      },
+      "early_layers": 5,
+      "execution": "split",
+      "head_dim": 128,
+      "hidden_size": 3072,
+      "joint_layers": 28,
+      "max_output_pixels": 17301504,
+      "max_output_side": 5504,
+      "num_heads": 24,
+      "persistent_condition_cache": false,
+      "projected_text_is_scaled": true,
+      "residual_scale": 256.0,
+      "rope": {
+        "axes": [
+          "time",
+          "height",
+          "width",
+          "sequence"
+        ],
+        "axes_dim": [
+          32,
+          32,
+          32,
+          32
+        ],
+        "image_spatial_scale": 0.5,
+        "implementation": "runtime_cos_sin",
+        "inputs": {
+          "batch": 1,
+          "broadcast_heads": 1,
+          "channels": 128,
+          "dtype": "float16",
+          "image": [
+            "rope_cos",
+            "rope_sin"
+          ],
+          "joint": [
+            "rope_cos",
+            "rope_sin"
+          ],
+          "layout": "BTHD",
+          "reference": [
+            "rope_cos",
+            "rope_sin"
+          ],
+          "text": [
+            "rope_cos",
+            "rope_sin"
+          ]
+        },
+        "layout": "half_rotate",
+        "reference_sequence_id": "-(index+1)",
+        "tensor_dim": 128,
+        "text_positions": "0_to_logical_length_minus_1",
+        "theta": 10000
+      },
+      "timestep_embedding": {
+        "cosine_first": true,
+        "embedding_dim": 256,
+        "max_period": 10000,
+        "scale": 1000
+      },
+      "timestep_frequency_rows": [
+        "current",
+        "zero",
+        "target"
+      ],
+      "token_order": [
+        "image",
+        "reference",
+        "text"
+      ]
+    },
+    "transformer_buckets": [
+      {
+        "experimental": true,
+        "height": 512,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 1024,
+        "width": 512
+      },
+      {
+        "experimental": true,
+        "height": 640,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 1200,
+        "width": 480
+      },
+      {
+        "experimental": true,
+        "height": 480,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 1200,
+        "width": 640
+      },
+      {
+        "experimental": true,
+        "height": 640,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 1920,
+        "width": 768
+      },
+      {
+        "experimental": true,
+        "height": 768,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 1920,
+        "width": 640
+      },
+      {
+        "experimental": true,
+        "height": 416,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 1196,
+        "width": 736
+      },
+      {
+        "experimental": true,
+        "height": 736,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 1196,
+        "width": 416
+      },
+      {
+        "experimental": false,
+        "height": 1024,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 4096,
+        "width": 1024
+      },
+      {
+        "experimental": true,
+        "height": 1280,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 4800,
+        "width": 960
+      },
+      {
+        "experimental": true,
+        "height": 960,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 4800,
+        "width": 1280
+      },
+      {
+        "experimental": true,
+        "height": 864,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 5184,
+        "width": 1536
+      },
+      {
+        "experimental": true,
+        "height": 1536,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 5184,
+        "width": 864
+      },
+      {
+        "experimental": true,
+        "height": 960,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 5760,
+        "width": 1536
+      },
+      {
+        "experimental": true,
+        "height": 1536,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 5760,
+        "width": 960
+      },
+      {
+        "experimental": true,
+        "height": 2048,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 16384,
+        "width": 2048
+      },
+      {
+        "experimental": true,
+        "height": 1792,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 16800,
+        "width": 2400
+      },
+      {
+        "experimental": true,
+        "height": 2400,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 16800,
+        "width": 1792
+      },
+      {
+        "experimental": true,
+        "height": 1600,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 16000,
+        "width": 2560
+      },
+      {
+        "experimental": true,
+        "height": 2560,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 16000,
+        "width": 1600
+      },
+      {
+        "experimental": true,
+        "height": 1536,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 16512,
+        "width": 2752
+      },
+      {
+        "experimental": true,
+        "height": 2752,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 16512,
+        "width": 1536
+      },
+      {
+        "experimental": true,
+        "height": 4096,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 65536,
+        "width": 4096
+      },
+      {
+        "experimental": true,
+        "height": 3584,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 67200,
+        "width": 4800
+      },
+      {
+        "experimental": true,
+        "height": 4800,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 67200,
+        "width": 3584
+      },
+      {
+        "experimental": true,
+        "height": 3200,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 64000,
+        "width": 5120
+      },
+      {
+        "experimental": true,
+        "height": 5120,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 64000,
+        "width": 3200
+      },
+      {
+        "experimental": true,
+        "height": 3072,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 66048,
+        "width": 5504
+      },
+      {
+        "experimental": true,
+        "height": 5504,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "text_to_image",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 0,
+        "text_tokens": 1024,
+        "valid_image_tokens": 66048,
+        "width": 3072
+      },
+      {
+        "experimental": true,
+        "height": 512,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 1024,
+        "width": 512
+      },
+      {
+        "experimental": true,
+        "height": 640,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 1200,
+        "width": 480
+      },
+      {
+        "experimental": true,
+        "height": 480,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 1200,
+        "width": 640
+      },
+      {
+        "experimental": true,
+        "height": 640,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 1920,
+        "width": 768
+      },
+      {
+        "experimental": true,
+        "height": 768,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 1920,
+        "width": 640
+      },
+      {
+        "experimental": true,
+        "height": 416,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 1196,
+        "width": 736
+      },
+      {
+        "experimental": true,
+        "height": 736,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 1196,
+        "width": 416
+      },
+      {
+        "experimental": false,
+        "height": 1024,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 4096,
+        "width": 1024
+      },
+      {
+        "experimental": true,
+        "height": 1280,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 4800,
+        "width": 960
+      },
+      {
+        "experimental": true,
+        "height": 960,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 4800,
+        "width": 1280
+      },
+      {
+        "experimental": true,
+        "height": 864,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 5184,
+        "width": 1536
+      },
+      {
+        "experimental": true,
+        "height": 1536,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 5184,
+        "width": 864
+      },
+      {
+        "experimental": true,
+        "height": 960,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 5760,
+        "width": 1536
+      },
+      {
+        "experimental": true,
+        "height": 1536,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 5760,
+        "width": 960
+      },
+      {
+        "experimental": true,
+        "height": 2048,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 16384,
+        "width": 2048
+      },
+      {
+        "experimental": true,
+        "height": 1792,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 16800,
+        "width": 2400
+      },
+      {
+        "experimental": true,
+        "height": 2400,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 16800,
+        "width": 1792
+      },
+      {
+        "experimental": true,
+        "height": 1600,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 16000,
+        "width": 2560
+      },
+      {
+        "experimental": true,
+        "height": 2560,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 16000,
+        "width": 1600
+      },
+      {
+        "experimental": true,
+        "height": 1536,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 16512,
+        "width": 2752
+      },
+      {
+        "experimental": true,
+        "height": 2752,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 16512,
+        "width": 1536
+      },
+      {
+        "experimental": true,
+        "height": 4096,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 65536,
+        "width": 4096
+      },
+      {
+        "experimental": true,
+        "height": 3584,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 67200,
+        "width": 4800
+      },
+      {
+        "experimental": true,
+        "height": 4800,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 67200,
+        "width": 3584
+      },
+      {
+        "experimental": true,
+        "height": 3200,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 64000,
+        "width": 5120
+      },
+      {
+        "experimental": true,
+        "height": 5120,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 64000,
+        "width": 3200
+      },
+      {
+        "experimental": true,
+        "height": 3072,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 66048,
+        "width": 5504
+      },
+      {
+        "experimental": true,
+        "height": 5504,
+        "image_stream_hmm_path": "transformer/transformer_image_stream_67584.hmm",
+        "image_tokens": 67584,
+        "mode": "image_edit",
+        "output_hmm_path": "transformer/transformer_output_67584.hmm",
+        "reference_tokens": 40960,
+        "text_tokens": 1024,
+        "valid_image_tokens": 66048,
+        "width": 3072
+      }
+    ],
+    "vae": {
+      "decoder_buckets": [
+        {
+          "height": 256,
+          "hmm_path": "vae_decoder/vae_decoder_256x256.hmm",
+          "width": 256
+        },
+        {
+          "height": 320,
+          "hmm_path": "vae_decoder/vae_decoder_320x320.hmm",
+          "width": 320
+        },
+        {
+          "height": 512,
+          "hmm_path": "vae_decoder/vae_decoder_512x512.hmm",
+          "width": 512
+        },
+        {
+          "height": 768,
+          "hmm_path": "vae_decoder/vae_decoder_768x768.hmm",
+          "width": 768
+        }
+      ],
+      "encoder_buckets": [
+        {
+          "height": 256,
+          "hmm_path": "vae_encoder/vae_encoder_256x256.hmm",
+          "width": 256
+        },
+        {
+          "height": 320,
+          "hmm_path": "vae_encoder/vae_encoder_320x320.hmm",
+          "width": 320
+        },
+        {
+          "height": 512,
+          "hmm_path": "vae_encoder/vae_encoder_512x512.hmm",
+          "width": 512
+        },
+        {
+          "height": 768,
+          "hmm_path": "vae_encoder/vae_encoder_768x768.hmm",
+          "width": 768
+        }
+      ],
+      "encoder_uses_mean": true,
+      "group_norm": "per_tile",
+      "input_range": [
+        -1,
+        1
+      ],
+      "latent_channels": 32,
+      "latent_layout": "BCHW",
+      "normalization": "batch_norm_in_graph",
+      "output_sizes": [
+        {
+          "height": 512,
+          "width": 512
+        },
+        {
+          "height": 640,
+          "width": 480
+        },
+        {
+          "height": 480,
+          "width": 640
+        },
+        {
+          "height": 640,
+          "width": 768
+        },
+        {
+          "height": 768,
+          "width": 640
+        },
+        {
+          "height": 416,
+          "width": 736
+        },
+        {
+          "height": 736,
+          "width": 416
+        },
+        {
+          "height": 1024,
+          "width": 1024
+        },
+        {
+          "height": 1280,
+          "width": 960
+        },
+        {
+          "height": 960,
+          "width": 1280
+        },
+        {
+          "height": 864,
+          "width": 1536
+        },
+        {
+          "height": 1536,
+          "width": 864
+        },
+        {
+          "height": 960,
+          "width": 1536
+        },
+        {
+          "height": 1536,
+          "width": 960
+        },
+        {
+          "height": 2048,
+          "width": 2048
+        },
+        {
+          "height": 1792,
+          "width": 2400
+        },
+        {
+          "height": 2400,
+          "width": 1792
+        },
+        {
+          "height": 1600,
+          "width": 2560
+        },
+        {
+          "height": 2560,
+          "width": 1600
+        },
+        {
+          "height": 1536,
+          "width": 2752
+        },
+        {
+          "height": 2752,
+          "width": 1536
+        },
+        {
+          "height": 4096,
+          "width": 4096
+        },
+        {
+          "height": 3584,
+          "width": 4800
+        },
+        {
+          "height": 4800,
+          "width": 3584
+        },
+        {
+          "height": 3200,
+          "width": 5120
+        },
+        {
+          "height": 5120,
+          "width": 3200
+        },
+        {
+          "height": 3072,
+          "width": 5504
+        },
+        {
+          "height": 5504,
+          "width": 3072
+        }
+      ],
+      "packed_latent_channels": 128,
+      "packed_scale_factor": 16,
+      "patch_size": [
+        2,
+        2
+      ],
+      "runtime_tiling": "overlap_blend_v1",
+      "scale_factor": 8,
+      "tile_overlap_pixels": {
+        "256:256": 64,
+        "320:320": 80,
+        "512:512": 128,
+        "768:768": 192
+      },
+      "tiling": true
+    },
+    "weight_manifests": {
+      "text_encoder": "text_encoder/weights.bin.json",
+      "transformer_image_stream": "transformer/weights.bin.json",
+      "transformer_joint": "transformer/weights.bin.json",
+      "transformer_output": "transformer/weights.bin.json",
+      "transformer_reference_stream": "transformer/weights.bin.json",
+      "transformer_text_stream": "transformer/weights.bin.json",
+      "vae_decoder": "vae_decoder/weights.bin.json",
+      "vae_encoder": "vae_encoder/weights.bin.json"
+    }
+  },
+  "hidream_o1_image_dev": {
+    "constraints": {
+      "max_height": 2752,
+      "max_width": 2752
+    },
+    "default_guidance_scale": 1.0,
+    "default_steps": 28,
+    "denoiser_buckets": [
+      {
+        "active_tokens_input": "active_image_tokens",
+        "cached_text_prefix": true,
+        "dynamic_tokens": true,
+        "hmm_path": "denoiser/denoiser_4224.hmm",
+        "image_capacity": 4608,
+        "kv_cache_layer_order": "ping_pong",
+        "kv_store_length_input": "kv_store_length",
+        "past_seq_length_input": "past_seq_length",
+        "tokens": 4224,
+        "total_active_tokens_input": "total_active_tokens",
+        "total_tokens": 5632
+      }
+    ],
+    "head_dim": 128,
+    "hidden_size": 4096,
+    "image_position_fix_point": 4096,
+    "max_reference_images": 10,
+    "max_text_tokens": 1024,
+    "model_name": "hidream_o1_image_dev",
+    "model_type": "hidream_o1_image_dev",
+    "mrope_section": [
+      24,
+      20,
+      20
+    ],
+    "patch_size": 32,
+    "recommended_resolutions": [
+      {
+        "height": 512,
+        "width": 512
+      },
+      {
+        "height": 640,
+        "width": 480
+      },
+      {
+        "height": 480,
+        "width": 640
+      },
+      {
+        "height": 480,
+        "width": 768
+      },
+      {
+        "height": 768,
+        "width": 480
+      },
+      {
+        "height": 416,
+        "width": 736
+      },
+      {
+        "height": 736,
+        "width": 416
+      },
+      {
+        "height": 1024,
+        "width": 1024
+      },
+      {
+        "height": 1280,
+        "width": 960
+      },
+      {
+        "height": 960,
+        "width": 1280
+      },
+      {
+        "height": 864,
+        "width": 1536
+      },
+      {
+        "height": 1536,
+        "width": 864
+      },
+      {
+        "height": 960,
+        "width": 1536
+      },
+      {
+        "height": 1536,
+        "width": 960
+      },
+      {
+        "height": 2048,
+        "width": 2048
+      },
+      {
+        "height": 1792,
+        "width": 2400
+      },
+      {
+        "height": 2400,
+        "width": 1792
+      },
+      {
+        "height": 1600,
+        "width": 2560
+      },
+      {
+        "height": 2560,
+        "width": 1600
+      },
+      {
+        "height": 1536,
+        "width": 2752
+      },
+      {
+        "height": 2752,
+        "width": 1536
+      }
+    ],
+    "reference_denoiser_buckets": [
+      {
+        "active_tokens_input": "active_image_tokens",
+        "cached_text_prefix": true,
+        "dynamic_tokens": true,
+        "hmm_path": "denoiser/reference_denoiser_4224.hmm",
+        "image_capacity": 14848,
+        "kv_cache_layer_order": "ping_pong",
+        "kv_store_length_input": "kv_store_length",
+        "past_seq_length_input": "past_seq_length",
+        "reference_tokens": 10240,
+        "target_tokens": 4224,
+        "total_active_tokens_input": "total_active_tokens",
+        "total_tokens": 17408
+      }
+    ],
+    "reference_prefix_capacity": 2560,
+    "reference_text_prefill": {
+      "cache_capacity": 17408,
+      "hmm_path": "denoiser/reference_text_prefill___default__.hmm",
+      "kv_cache_layer_order": "linear",
+      "padded_tokens": 2560,
+      "prefix_tokens": 2560
+    },
+    "rope_theta": 5000000,
+    "scheduler": {
+      "_class_name": "FlashFlowMatch",
+      "noise_clip_std": 2.5,
+      "noise_scale_end": 7.5,
+      "noise_scale_start": 7.5,
+      "num_train_timesteps": 1000,
+      "shift": 1.0,
+      "timesteps": [
+        999,
+        987,
+        974,
+        960,
+        945,
+        929,
+        913,
+        895,
+        877,
+        857,
+        836,
+        814,
+        790,
+        764,
+        737,
+        707,
+        675,
+        640,
+        602,
+        560,
+        515,
+        464,
+        409,
+        347,
+        278,
+        199,
+        110,
+        8
+      ]
+    },
+    "text_prefill": {
+      "cache_capacity": 5632,
+      "hmm_path": "denoiser/text_prefill___default__.hmm",
+      "kv_cache_layer_order": "linear",
+      "padded_tokens": 1024,
+      "text_tokens": 1024
+    },
+    "timestep_embedding": {
+      "embedding_dim": 256
+    },
+    "token_embedding_path": "token_embedding.safetensors",
+    "tokenizer_dir": "tokenizer",
+    "vision": {
+      "hmm_path": "vision/vision___default__.hmm",
+      "max_patch_tokens": 576,
+      "num_position_embeddings": 2304,
+      "patch_embed_path": "vision_patch_embed.safetensors",
+      "patch_size": 16,
+      "spatial_merge_size": 2,
+      "temporal_patch_size": 2
+    },
+    "weight_manifests": {
+      "denoiser": "denoiser/weights.bin.json",
+      "reference_denoiser": "denoiser/weights.bin.json",
+      "reference_text_prefill": "denoiser/weights.bin.json",
+      "text_prefill": "denoiser/weights.bin.json",
+      "vision": "vision/weights.bin.json"
+    }
+  },
+  "krea2_turbo": {
+    "constraints": {
+      "max_height": 1536,
+      "max_latent_height": 96,
+      "max_latent_width": 96,
+      "max_transformer_tokens": 5760,
+      "max_width": 1536,
+      "multiple_of": 16
+    },
+    "default_guidance_scale": 1.0,
+    "default_steps": 8,
+    "dynamic_transformer": {
+      "active_image_tokens_input": "active_image_tokens",
+      "active_tokens_input": "active_tokens",
+      "enabled": true,
+      "max_image_tokens": 6144,
+      "max_total_tokens": 6656,
+      "token_order": [
+        "text",
+        "image"
+      ],
+      "window_tokens": 512
+    },
+    "embedding_length": 2560,
+    "latent_channels": 16,
+    "max_text_tokens": 512,
+    "model_name": "krea2_turbo",
+    "model_type": "krea2_turbo",
+    "patch_size": 2,
+    "prompt_hidden_layers": 12,
+    "prompt_hidden_size": 2560,
+    "recommended_resolutions": [
+      {
+        "height": 512,
+        "width": 512
+      },
+      {
+        "height": 640,
+        "width": 480
+      },
+      {
+        "height": 480,
+        "width": 640
+      },
+      {
+        "height": 640,
+        "width": 768
+      },
+      {
+        "height": 768,
+        "width": 640
+      },
+      {
+        "height": 416,
+        "width": 736
+      },
+      {
+        "height": 736,
+        "width": 416
+      },
+      {
+        "height": 1024,
+        "width": 1024
+      },
+      {
+        "height": 1280,
+        "width": 960
+      },
+      {
+        "height": 960,
+        "width": 1280
+      },
+      {
+        "height": 864,
+        "width": 1536
+      },
+      {
+        "height": 1536,
+        "width": 864
+      },
+      {
+        "height": 960,
+        "width": 1536
+      },
+      {
+        "height": 1536,
+        "width": 960
+      }
+    ],
+    "text_encoder_hmm_path": "text_encoder/text_encoder___default__.hmm",
+    "text_prefill_length": 512,
+    "timestep_embedding": {
+      "cosine_first": true,
+      "embedding_dim": 256,
+      "max_period": 10000.0,
+      "scale": 1000.0
+    },
+    "token_embedding_path": "token_embedding.safetensors",
+    "tokenizer_dir": "tokenizer",
+    "transformer_buckets": [
+      {
+        "active_image_tokens_input": "active_image_tokens",
+        "active_tokens_input": "active_tokens",
+        "dynamic_tokens": true,
+        "hmm_path": "transformer/transformer_dynamic_6144.hmm",
+        "max_image_tokens": 6144,
+        "max_total_tokens": 6656,
+        "token_order": [
+          "text",
+          "image"
+        ],
+        "tokens": 6144,
+        "total_tokens": 6656,
+        "window_tokens": 512
+      }
+    ],
+    "vae_decoder_tiling": {
+      "tiles": [
+        {
+          "height": 512,
+          "hmm_path": "vae/vae_512x512.hmm",
+          "latent_overlap": 32,
+          "width": 512
+        }
+      ]
+    },
+    "vae_scale_factor": 8,
+    "weight_manifests": {
+      "text_encoder": "text_encoder/weights.bin.json",
+      "transformer": "transformer/weights.bin.json",
+      "vae": "vae/weights.bin.json"
+    }
+  },
+  "minimax_h3_image": {
+    "artifacts": {
+      "denoiser": {
+        "32768": "denoiser/denoiser_32768.hmm",
+        "65536": "denoiser/denoiser_65536.hmm"
+      },
+      "denoiser_part2": {
+        "32768": "denoiser_part2/denoiser_part2_32768.hmm",
+        "65536": "denoiser_part2/denoiser_part2_65536.hmm"
+      },
+      "denoiser_part3": {
+        "32768": "denoiser_part3/denoiser_part3_32768.hmm",
+        "65536": "denoiser_part3/denoiser_part3_65536.hmm"
+      },
+      "denoiser_part4": {
+        "32768": "denoiser_part4/denoiser_part4_32768.hmm",
+        "65536": "denoiser_part4/denoiser_part4_65536.hmm"
+      },
+      "denoiser_part5": {
+        "32768": "denoiser_part5/denoiser_part5_32768.hmm",
+        "65536": "denoiser_part5/denoiser_part5_65536.hmm"
+      },
+      "image_projection": {
+        "1024": "image_projection/image_projection_1024.hmm"
+      },
+      "text_encoder": {
+        "24576": "text_encoder/text_encoder_24576.hmm"
+      },
+      "text_encoder_part2": {
+        "24576": "text_encoder_part2/text_encoder_part2_24576.hmm"
+      },
+      "text_encoder_part3": {
+        "24576": "text_encoder_part3/text_encoder_part3_24576.hmm"
+      },
+      "text_encoder_part4": {
+        "24576": "text_encoder_part4/text_encoder_part4_24576.hmm"
+      },
+      "vae_decode": {
+        "256": "vae_decode/vae_decode___default__.hmm"
+      },
+      "vae_encode": {
+        "256": "vae_encode/vae_encode___default__.hmm"
+      },
+      "vision_encoder": {
+        "6144": "vision_encoder/vision_encoder___default__.hmm"
+      }
+    },
+    "compile": {
+      "denoiser": {},
+      "denoiser_part2": {},
+      "denoiser_part3": {},
+      "denoiser_part4": {},
+      "denoiser_part5": {},
+      "image_projection": {},
+      "text_encoder": {},
+      "text_encoder_part2": {},
+      "text_encoder_part3": {},
+      "text_encoder_part4": {},
+      "vae_decode": {},
+      "vae_encode": {},
+      "vision_encoder": {}
+    },
+    "dit": {
+      "head_dim": 128,
+      "hidden_size": 5376,
+      "max_image_tokens": 16512,
+      "num_layers": 50,
+      "parts": [
+        {
+          "component": "denoiser",
+          "layer_range": [
+            0,
+            10
+          ]
+        },
+        {
+          "component": "denoiser_part2",
+          "layer_range": [
+            10,
+            20
+          ]
+        },
+        {
+          "component": "denoiser_part3",
+          "layer_range": [
+            20,
+            30
+          ]
+        },
+        {
+          "component": "denoiser_part4",
+          "layer_range": [
+            30,
+            40
+          ]
+        },
+        {
+          "component": "denoiser_part5",
+          "layer_range": [
+            40,
+            50
+          ]
+        }
+      ],
+      "pdd_heads": 6,
+      "residual_scale": 1024,
+      "rope_freq_dim": 16,
+      "rope_theta": 10000,
+      "token_lengths": [
+        32768,
+        65536
+      ],
+      "token_order": {
+        "edit": [
+          "vision_condition",
+          "text_condition",
+          "reference",
+          "image"
+        ],
+        "t2i": [
+          "text",
+          "image"
+        ]
+      }
+    },
+    "execution": {
+      "mode": "dynamic_prefix_v1",
+      "projection_tile": 1024
+    },
+    "height": 1024,
+    "image_sizes": [
+      "512:512",
+      "480:640",
+      "640:480",
+      "768:480",
+      "480:768",
+      "736:416",
+      "416:736",
+      "1024:1024",
+      "960:1280",
+      "1280:960",
+      "1536:864",
+      "864:1536",
+      "1536:960",
+      "960:1536",
+      "2048:2048",
+      "2400:1792",
+      "1792:2400",
+      "2560:1600",
+      "1600:2560",
+      "2752:1536",
+      "1536:2752",
+      "4096:4096",
+      "4736:3552",
+      "3552:4736",
+      "5024:3360",
+      "3360:5024",
+      "5472:3072",
+      "3072:5472",
+      "6272:2688"
+    ],
+    "model_config": "model_config.json",
+    "model_type": "minimax_h3_image",
+    "precision": {
+      "denoiser": 4,
+      "denoiser_sensitive": 8,
+      "image_projection": 4,
+      "text_encoder": 8,
+      "text_refiner": 8,
+      "vae": 4,
+      "vision_encoder": 4
+    },
+    "processor": "processor",
+    "profiles": [
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 47872,
+        "height": 512,
+        "image_token_capacity": 256,
+        "image_tokens": 256,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 1280,
+        "width": 512
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 47916,
+        "height": 640,
+        "image_token_capacity": 300,
+        "image_tokens": 300,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 1324,
+        "width": 480
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 47916,
+        "height": 480,
+        "image_token_capacity": 300,
+        "image_tokens": 300,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 1324,
+        "width": 640
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 47976,
+        "height": 480,
+        "image_token_capacity": 360,
+        "image_tokens": 360,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 1384,
+        "width": 768
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 47976,
+        "height": 768,
+        "image_token_capacity": 360,
+        "image_tokens": 360,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 1384,
+        "width": 480
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 47915,
+        "height": 416,
+        "image_token_capacity": 299,
+        "image_tokens": 299,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 1323,
+        "width": 736
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 47915,
+        "height": 736,
+        "image_token_capacity": 299,
+        "image_tokens": 299,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 1323,
+        "width": 416
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 48640,
+        "height": 1024,
+        "image_token_capacity": 1024,
+        "image_tokens": 1024,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 2048,
+        "width": 1024
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 48816,
+        "height": 1280,
+        "image_token_capacity": 1200,
+        "image_tokens": 1200,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 2224,
+        "width": 960
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 48816,
+        "height": 960,
+        "image_token_capacity": 1200,
+        "image_tokens": 1200,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 2224,
+        "width": 1280
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 48912,
+        "height": 864,
+        "image_token_capacity": 1296,
+        "image_tokens": 1296,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 2320,
+        "width": 1536
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 48912,
+        "height": 1536,
+        "image_token_capacity": 1296,
+        "image_tokens": 1296,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 2320,
+        "width": 864
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 49056,
+        "height": 960,
+        "image_token_capacity": 1440,
+        "image_tokens": 1440,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 2464,
+        "width": 1536
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 49056,
+        "height": 1536,
+        "image_token_capacity": 1440,
+        "image_tokens": 1440,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 2464,
+        "width": 960
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 51712,
+        "height": 2048,
+        "image_token_capacity": 4096,
+        "image_tokens": 4096,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 5120,
+        "width": 2048
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 51816,
+        "height": 1792,
+        "image_token_capacity": 4200,
+        "image_tokens": 4200,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 5224,
+        "width": 2400
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 51816,
+        "height": 2400,
+        "image_token_capacity": 4200,
+        "image_tokens": 4200,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 5224,
+        "width": 1792
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 51616,
+        "height": 1600,
+        "image_token_capacity": 4000,
+        "image_tokens": 4000,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 5024,
+        "width": 2560
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 51616,
+        "height": 2560,
+        "image_token_capacity": 4000,
+        "image_tokens": 4000,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 5024,
+        "width": 1600
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 51744,
+        "height": 1536,
+        "image_token_capacity": 4128,
+        "image_tokens": 4128,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 5152,
+        "width": 2752
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 51744,
+        "height": 2752,
+        "image_token_capacity": 4128,
+        "image_tokens": 4128,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 5152,
+        "width": 1536
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 64000,
+        "height": 4096,
+        "image_token_capacity": 16384,
+        "image_tokens": 16384,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 17408,
+        "width": 4096
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 64044,
+        "height": 3552,
+        "image_token_capacity": 16428,
+        "image_tokens": 16428,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 17452,
+        "width": 4736
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 64044,
+        "height": 4736,
+        "image_token_capacity": 16428,
+        "image_tokens": 16428,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 17452,
+        "width": 3552
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 64101,
+        "height": 3360,
+        "image_token_capacity": 16485,
+        "image_tokens": 16485,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 17509,
+        "width": 5024
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 64101,
+        "height": 5024,
+        "image_token_capacity": 16485,
+        "image_tokens": 16485,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 17509,
+        "width": 3360
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 64032,
+        "height": 3072,
+        "image_token_capacity": 16416,
+        "image_tokens": 16416,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 17440,
+        "width": 5472
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 64032,
+        "height": 5472,
+        "image_token_capacity": 16416,
+        "image_tokens": 16416,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 17440,
+        "width": 3072
+      },
+      {
+        "edit_dit_packed_length": 65536,
+        "edit_joint_sequence_length": 64080,
+        "height": 2688,
+        "image_token_capacity": 16464,
+        "image_tokens": 16464,
+        "t2i_dit_packed_length": 32768,
+        "t2i_joint_sequence_length": 17488,
+        "width": 6272
+      }
+    ],
+    "reference": {
+      "condition_tokens": 24576,
+      "execution": "dynamic_prefix_v1",
+      "latent_tokens": 1440,
+      "max_images": 16,
+      "resize_long_edge": 1536,
+      "size_multiple": 32,
+      "timestep": 0.999,
+      "vision_condition_tokens": 1442,
+      "vision_patch_tokens": 6144
+    },
+    "sampling": {
+      "sigmas": [
+        1.0,
+        0.8,
+        0.6,
+        0.4,
+        0.2,
+        0.1,
+        0.0
+      ],
+      "steps": 6
+    },
+    "schema_version": 8,
+    "supported_tasks": [
+      "t2i",
+      "edit"
+    ],
+    "text_config": "text_config.json",
+    "text_encoder": {
+      "cache_precision": "hmfp8",
+      "chunk_tokens": 512,
+      "execution": "layer_major_chunked_prefill_v1",
+      "feature_boundary": "pre_final_norm",
+      "head_dim": 128,
+      "hidden_size": 5120,
+      "num_key_value_heads": 8,
+      "num_layers": 50,
+      "parts": [
+        {
+          "component": "text_encoder",
+          "layer_range": [
+            0,
+            13
+          ]
+        },
+        {
+          "component": "text_encoder_part2",
+          "layer_range": [
+            13,
+            26
+          ]
+        },
+        {
+          "component": "text_encoder_part3",
+          "layer_range": [
+            26,
+            39
+          ]
+        },
+        {
+          "component": "text_encoder_part4",
+          "layer_range": [
+            39,
+            50
+          ]
+        }
+      ],
+      "prompt_tokens": 1024,
+      "refiner_layers": 2,
+      "sequence_lengths": [
+        24576
+      ]
+    },
+    "token_embedding": "token_embedding.safetensors",
+    "tokenizer": "tokenizer",
+    "vae": {
+      "compression_ratio": 16,
+      "latent_channels": 24,
+      "latents_mean": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "latents_std": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "layout": "tiled_host",
+      "min_overlap": 64,
+      "pixel_mean": [
+        0.485,
+        0.456,
+        0.406
+      ],
+      "pixel_std": [
+        0.229,
+        0.224,
+        0.225
+      ],
+      "window_size": 256
+    },
+    "weight_manifests": {
+      "denoiser": "denoiser/weights.bin.json",
+      "denoiser_part2": "denoiser_part2/weights.bin.json",
+      "denoiser_part3": "denoiser_part3/weights.bin.json",
+      "denoiser_part4": "denoiser_part4/weights.bin.json",
+      "denoiser_part5": "denoiser_part5/weights.bin.json",
+      "image_projection": "image_projection/weights.bin.json",
+      "text_encoder": "text_encoder/weights.bin.json",
+      "text_encoder_part2": "text_encoder_part2/weights.bin.json",
+      "text_encoder_part3": "text_encoder_part3/weights.bin.json",
+      "text_encoder_part4": "text_encoder_part4/weights.bin.json",
+      "vae_decode": "vae_decode/weights.bin.json",
+      "vae_encode": "vae_encode/weights.bin.json",
+      "vision_encoder": "vision_encoder/weights.bin.json"
+    },
+    "width": 1024
+  },
+  "moss_image_base": {
+    "artifacts": {
+      "text_encoder": {
+        "1024": "text_encoder/text_encoder_1024.hmm"
+      },
+      "transformer": {
+        "8192": "transformer/transformer_8192.hmm"
+      },
+      "transformer_uncond": {
+        "8192": "transformer/transformer_uncond_8192.hmm"
+      },
+      "vae": {
+        "256:256": "vae/vae_256x256.hmm",
+        "512:512": "vae/vae_512x512.hmm"
+      }
+    },
+    "component_compile_cores": {
+      "text_encoder": 2,
+      "transformer": 2,
+      "transformer_uncond": 2,
+      "vae": 1
+    },
+    "component_weight_precision": {
+      "text_encoder": "int4",
+      "transformer": "int4",
+      "transformer_uncond": "int4",
+      "vae": "int4"
+    },
+    "constraints": {
+      "exact_image_size": true,
+      "multiple_of": 16
+    },
+    "dim": 3072,
+    "dit": {
+      "active_tokens_input": "active_tokens",
+      "dynamic_tokens": true,
+      "layout": "image_text_tokens",
+      "output_format": "velocity_tokens",
+      "sequence_lengths": [
+        8192
+      ]
+    },
+    "head_dim": 128,
+    "height": 1024,
+    "image_sizes": [
+      "512:512",
+      "480:640",
+      "640:480",
+      "768:640",
+      "640:768",
+      "736:416",
+      "416:736",
+      "1024:1024",
+      "960:1280",
+      "1280:960",
+      "1536:864",
+      "864:1536",
+      "1536:960",
+      "960:1536"
+    ],
+    "io_dtype": "float16",
+    "latent_channels": 128,
+    "model_name": "MOSS-Image-Base",
+    "model_type": "moss_image_base",
+    "rope_base": 10000.0,
+    "sampling": {
+      "guidance_scale": 3.0,
+      "num_train_timesteps": 1000,
+      "shift": 5.0,
+      "steps": 50,
+      "training_shift": 1.0,
+      "uncond_skip_layers": [
+        22
+      ]
+    },
+    "schema_version": 3,
+    "text_config": "text_config.json",
+    "text_dim": 4096,
+    "text_encoder": {
+      "input_sequence_length": 1024,
+      "max_sequence_length": 1024,
+      "output": "text_tokens",
+      "recurrent_state_init": "zeros"
+    },
+    "text_lengths": [
+      1024
+    ],
+    "token_embedding": "token_embedding.safetensors",
+    "tokenizer": "tokenizer",
+    "vae": {
+      "group_norm": "per_tile",
+      "mode": "tiled",
+      "tile_overlap_pixels": {
+        "256:256": 64,
+        "512:512": 128
+      },
+      "tile_sizes": [
+        "256:256",
+        "512:512"
+      ]
+    },
+    "weight_manifests": {
+      "text_encoder": "text_encoder/weights.bin.json",
+      "transformer": "transformer/weights.bin.json",
+      "transformer_uncond": "transformer/weights.bin.json",
+      "vae": "vae/weights.bin.json"
+    },
+    "weight_precision": "int4",
+    "width": 1024
+  },
+  "nemotron3_nano_4b": {
+    "backend": "craft",
+    "context_length": 65536,
+    "decode_path": "llm/llm_1.hmm",
+    "decode_ports_path": "llm/llm_1.ports.json",
+    "embedding_path": "token_embedding.safetensors",
+    "model_type": "nemotron3_nano_4b",
+    "prefill_length": 256,
+    "prefill_path": "llm/llm_256.hmm",
+    "prefill_ports_path": "llm/llm_256.ports.json",
+    "tokenizer_dir": "tokenizer",
+    "weight_manifests": {
+      "llm": "llm/weights.bin.json"
+    }
+  },
+  "qwen3_vl_4b": {
+    "backend": "craft",
+    "context_length": 65536,
+    "create_time": "2026-01-01T00:00:00",
+    "decode_path": "llm/llm_1.hmm",
+    "decode_ports_path": "llm/llm_1.ports.json",
+    "dynamic_vision": {
+      "enabled": true,
+      "family": "qwen_vl",
+      "hmm_vision_path": "vision_encoder/vision_encoder_dynamic.hmm",
+      "max_image_tokens": 576,
+      "max_patch_tokens": 2304,
+      "patch_capacity": 2304,
+      "ports_path": "vision_encoder/vision_encoder_dynamic.ports.json",
+      "window": 768
+    },
+    "embedding_len": 2560,
+    "flex_vision_attention_mask": true,
+    "hf_model_path": "qwen3_vl_4b",
+    "image_token_id": 151655,
+    "model_name": "qwen3_vl_4b",
+    "models": [
+      {
+        "dynamic": true,
+        "family": "qwen_vl",
+        "hmm_vision_path": "vision_encoder/vision_encoder_dynamic.hmm",
+        "max_image_tokens": 576,
+        "max_patch_tokens": 2304,
+        "num_grid_per_side": 48,
+        "patch_capacity": 2304,
+        "ports_path": "vision_encoder/vision_encoder_dynamic.ports.json",
+        "window": 768
+      }
+    ],
+    "prefill_path": "llm/llm_256.hmm",
+    "prefill_ports_path": "llm/llm_256.ports.json",
+    "spatial_merge_size": 2,
+    "supports_multi_image": true,
+    "token_embedding_path": "token_embedding.safetensors",
+    "vision_ports_path": "vision_encoder/vision_encoder_dynamic.ports.json",
+    "vision_start_token_id": 151652,
+    "weight_manifests": {
+      "llm": "llm/weights.bin.json",
+      "vision_encoder": "vision_encoder/weights.bin.json"
+    }
+  },
+  "qwen_image_2.1": {
+    "deepstack_taps": 3,
+    "default_guidance_scale": 1.0,
+    "default_steps": 40,
+    "dit_joint_layout": "prefix_kv_target",
+    "latent_channels": 64,
+    "model_name": "qwen_image_2.1",
+    "model_type": "qwen_image_2.1",
+    "recommended_resolutions": [
+      {
+        "height": 512,
+        "width": 512
+      },
+      {
+        "height": 640,
+        "width": 480
+      },
+      {
+        "height": 480,
+        "width": 640
+      },
+      {
+        "height": 480,
+        "width": 768
+      },
+      {
+        "height": 768,
+        "width": 480
+      },
+      {
+        "height": 416,
+        "width": 736
+      },
+      {
+        "height": 736,
+        "width": 416
+      },
+      {
+        "height": 1024,
+        "width": 1024
+      },
+      {
+        "height": 1280,
+        "width": 960
+      },
+      {
+        "height": 960,
+        "width": 1280
+      },
+      {
+        "height": 864,
+        "width": 1536
+      },
+      {
+        "height": 1536,
+        "width": 864
+      },
+      {
+        "height": 960,
+        "width": 1536
+      },
+      {
+        "height": 1536,
+        "width": 960
+      },
+      {
+        "height": 2048,
+        "width": 2048
+      },
+      {
+        "height": 1792,
+        "width": 2400
+      },
+      {
+        "height": 2400,
+        "width": 1792
+      },
+      {
+        "height": 1600,
+        "width": 2560
+      },
+      {
+        "height": 2560,
+        "width": 1600
+      },
+      {
+        "height": 1536,
+        "width": 2752
+      },
+      {
+        "height": 2752,
+        "width": 1536
+      }
+    ],
+    "rope_axes_dim": [
+      16,
+      56,
+      56
+    ],
+    "rope_theta": 10000.0,
+    "supported_modes": [
+      "text_to_image",
+      "image_to_image",
+      "multi_image_reference"
+    ],
+    "text_cache_capacity": 8192,
+    "text_encoder_hmm_path": "text_encoder/text_encoder___default__.hmm",
+    "text_hidden_size": 4096,
+    "text_prefill_length": 512,
+    "token_embedding_path": "token_embedding.safetensors",
+    "tokenizer_dir": "processor",
+    "transformer_cache": {
+      "cache_capacity": 17024,
+      "image_prefill_buckets": [
+        {
+          "hmm_path": "transformer/transformer_prefix_image_4352.hmm",
+          "tokens": 4352
+        }
+      ],
+      "max_condition_images": 10,
+      "max_condition_pixels": 4194304,
+      "prefix_capacity": 17024,
+      "target_buckets": [
+        {
+          "active_tokens_input": "active_tokens",
+          "dynamic_tokens": true,
+          "hmm_path": "transformer/transformer_target_image_16896.hmm",
+          "tokens": 16896,
+          "window_tokens": 512
+        }
+      ],
+      "text_prefill_hmm_path": "transformer/transformer_prefix_text_512.hmm"
+    },
+    "vae_decoder_hmm_path": "vae_decoder/vae_decoder___default__.hmm",
+    "vae_encoder_hmm_path": "vae_encoder/vae_encoder___default__.hmm",
+    "vae_scale_factor": 16,
+    "vae_tile_size": 512,
+    "vision": {
+      "num_grid_per_side": 48
+    },
+    "vision_buckets": [
+      {
+        "hmm_path": "vision/vision_64x68.hmm",
+        "max_patch_tokens": 4352
+      }
+    ],
+    "weight_manifests": {
+      "text_encoder": "text_encoder/weights.bin.json",
+      "transformer_prefix_image": "transformer/weights.bin.json",
+      "transformer_prefix_text": "transformer/weights.bin.json",
+      "transformer_target_image": "transformer/weights.bin.json",
+      "vae_decoder": "vae_decoder/weights.bin.json",
+      "vae_encoder": "vae_encoder/weights.bin.json",
+      "vision": "vision/weights.bin.json"
+    }
+  },
+  "sensenova_u1_8b_mot_infographic": {
+    "default_guidance_scale": 4.0,
+    "default_steps": 50,
+    "denoiser_buckets": [
+      {
+        "active_tokens_input": "active_tokens",
+        "dynamic_tokens": true,
+        "hmm_path": "unified_model/denoiser_4608.hmm",
+        "tokens": 4608,
+        "window_tokens": 512
+      }
+    ],
+    "image": {
+      "embedder_onnx_path": "image_embedder.onnx",
+      "max_size": 2752,
+      "max_tokens": 4608,
+      "merge_size": 2,
+      "min_size": 416,
+      "patch_size": 16
+    },
+    "kv_cache": {
+      "capacity": 12288,
+      "head_dim": 128,
+      "layers": 42,
+      "num_key_value_heads": 8
+    },
+    "model_name": "sensenova_u1_8b_mot_infographic",
+    "model_type": "sensenova_u1_8b_mot_infographic",
+    "noise_scale": 1.0,
+    "noise_scale_base_image_seq_len": 64,
+    "noise_scale_max_value": 8.0,
+    "noise_scale_mode": "resolution",
+    "reference": {
+      "embedder_onnx_path": "image_condition_embedder.onnx",
+      "max_images": 10,
+      "max_pixels": 1048576,
+      "max_tokens": 10240,
+      "prefill_hmm_path": "unified_model/image_condition_prefill___default__.hmm",
+      "prefill_length": 1024
+    },
+    "resolutions": [
+      {
+        "height": 512,
+        "width": 512
+      },
+      {
+        "height": 640,
+        "width": 480
+      },
+      {
+        "height": 480,
+        "width": 640
+      },
+      {
+        "height": 480,
+        "width": 768
+      },
+      {
+        "height": 480,
+        "width": 640
+      },
+      {
+        "height": 416,
+        "width": 736
+      },
+      {
+        "height": 736,
+        "width": 416
+      },
+      {
+        "height": 1024,
+        "width": 1024
+      },
+      {
+        "height": 1280,
+        "width": 960
+      },
+      {
+        "height": 960,
+        "width": 1280
+      },
+      {
+        "height": 864,
+        "width": 1536
+      },
+      {
+        "height": 1536,
+        "width": 864
+      },
+      {
+        "height": 960,
+        "width": 1536
+      },
+      {
+        "height": 1536,
+        "width": 960
+      },
+      {
+        "height": 2048,
+        "width": 2048
+      },
+      {
+        "height": 1792,
+        "width": 2400
+      },
+      {
+        "height": 2400,
+        "width": 1792
+      },
+      {
+        "height": 1600,
+        "width": 2560
+      },
+      {
+        "height": 2560,
+        "width": 1600
+      },
+      {
+        "height": 1536,
+        "width": 2752
+      },
+      {
+        "height": 2752,
+        "width": 1536
+      }
+    ],
+    "rotary_embedding_path": "rotary_embedding.safetensors",
+    "scheduler": {
+      "_class_name": "SenseNovaFlowMatchEulerScheduler",
+      "shift": 3.0
+    },
+    "template": "neo1_0",
+    "text": {
+      "decode_hmm_path": "unified_model/text_decode___default__.hmm",
+      "max_decode_tokens": 4096,
+      "max_length": 8192,
+      "prefill_hmm_path": "unified_model/text_prefill___default__.hmm",
+      "prefill_length": 256
+    },
+    "timestep_epsilon": 0.05,
+    "token_embedding_path": "token_embedding.safetensors",
+    "tokenizer_dir": "tokenizer",
+    "weight_manifests": {
+      "unified_model": "unified_model/weights.bin.json"
+    }
+  },
+  "stable_diffusion_3_5_large": {
+    "conditioning": {
+      "joint_attention_dim": 4096,
+      "pooled_projection_dim": 2048
+    },
+    "constraints": {
+      "max_transformer_tokens": 6144,
+      "multiple_of": 16
+    },
+    "default_guidance_scale": 4.5,
+    "default_steps": 28,
+    "model_name": "stable_diffusion_3_5_large",
+    "model_type": "stable_diffusion_3_5_large",
+    "recommended_resolutions": [
+      {
+        "height": 512,
+        "width": 512
+      },
+      {
+        "height": 640,
+        "width": 480
+      },
+      {
+        "height": 480,
+        "width": 640
+      },
+      {
+        "height": 640,
+        "width": 768
+      },
+      {
+        "height": 768,
+        "width": 640
+      },
+      {
+        "height": 416,
+        "width": 736
+      },
+      {
+        "height": 736,
+        "width": 416
+      },
+      {
+        "height": 1024,
+        "width": 1024
+      },
+      {
+        "height": 1280,
+        "width": 960
+      },
+      {
+        "height": 960,
+        "width": 1280
+      },
+      {
+        "height": 864,
+        "width": 1536
+      },
+      {
+        "height": 1536,
+        "width": 864
+      },
+      {
+        "height": 960,
+        "width": 1536
+      },
+      {
+        "height": 1536,
+        "width": 960
+      }
+    ],
+    "text_encoders": {
+      "clip_g": {
+        "hidden_size": 1280,
+        "hmm_path": "clip_g/clip_g___default__.hmm",
+        "projection_dim": 1280,
+        "sequence_length": 77,
+        "token_embedding_path": "clip_g_token_embedding.safetensors"
+      },
+      "clip_l": {
+        "hidden_size": 768,
+        "hmm_path": "clip_l/clip_l___default__.hmm",
+        "projection_dim": 768,
+        "sequence_length": 77,
+        "token_embedding_path": "clip_l_token_embedding.safetensors"
+      },
+      "t5": {
+        "hidden_size": 4096,
+        "hmm_path": "t5/t5___default__.hmm",
+        "sequence_length": 256,
+        "token_embedding_path": "t5_token_embedding.safetensors"
+      }
+    },
+    "timestep_embedding": {
+      "cosine_first": true,
+      "embedding_dim": 256,
+      "frequency_shift": 0
+    },
+    "tokenizers": {
+      "clip_g": "tokenizer_2",
+      "clip_l": "tokenizer",
+      "t5": "tokenizer_3"
+    },
+    "transformer": {
+      "caption_projection_dim": 2432,
+      "in_channels": 16,
+      "out_channels": 16,
+      "patch_size": 2,
+      "position_embedding_max_size": 192,
+      "position_embedding_path": "transformer_position_embedding.safetensors"
+    },
+    "transformer_buckets": [
+      {
+        "active_image_tokens_input": "active_image_tokens",
+        "active_tokens_input": "active_tokens",
+        "dynamic_tokens": true,
+        "hmm_path": "transformer/transformer_dynamic_6144.hmm",
+        "padded_text_sequence_length": 512,
+        "text_sequence_length": 333,
+        "token_order": [
+          "text",
+          "image"
+        ],
+        "tokens": 6144,
+        "total_tokens": 6656
+      }
+    ],
+    "vae": {
+      "scale_factor": 8,
+      "scaling_factor": 1.5305,
+      "shift_factor": 0.0609
+    },
+    "vae_decoder_tiling": {
+      "tiles": [
+        {
+          "height": 512,
+          "hmm_path": "vae/vae_512x512.hmm",
+          "latent_overlap": 16,
+          "width": 512
+        },
+        {
+          "height": 768,
+          "hmm_path": "vae/vae_768x768.hmm",
+          "latent_overlap": 24,
+          "width": 768
+        }
+      ]
+    },
+    "weight_manifests": {
+      "clip_g": "clip_g/weights.bin.json",
+      "clip_l": "clip_l/weights.bin.json",
+      "t5": "t5/weights.bin.json",
+      "transformer": "transformer/weights.bin.json",
+      "vae": "vae/weights.bin.json"
+    }
+  },
+  "z_image_turbo": {
+    "constraints": {
+      "max_height": 1536,
+      "max_transformer_tokens": 6144,
+      "max_width": 1536,
+      "multiple_of": 16
+    },
+    "default_guidance_scale": 1.0,
+    "default_steps": 8,
+    "embedding_length": 2560,
+    "max_text_tokens": 512,
+    "model_name": "z_image_turbo",
+    "model_type": "z_image_turbo",
+    "recommended_resolutions": [
+      {
+        "height": 512,
+        "width": 512
+      },
+      {
+        "height": 640,
+        "width": 480
+      },
+      {
+        "height": 480,
+        "width": 640
+      },
+      {
+        "height": 640,
+        "width": 768
+      },
+      {
+        "height": 768,
+        "width": 640
+      },
+      {
+        "height": 416,
+        "width": 736
+      },
+      {
+        "height": 736,
+        "width": 416
+      },
+      {
+        "height": 1024,
+        "width": 1024
+      },
+      {
+        "height": 1280,
+        "width": 960
+      },
+      {
+        "height": 960,
+        "width": 1280
+      },
+      {
+        "height": 864,
+        "width": 1536
+      },
+      {
+        "height": 1536,
+        "width": 864
+      },
+      {
+        "height": 960,
+        "width": 1536
+      },
+      {
+        "height": 1536,
+        "width": 960
+      }
+    ],
+    "text_encoder_hmm_path": "text_encoder/text_encoder___default__.hmm",
+    "text_prefill_length": 512,
+    "token_embedding_path": "token_embedding.safetensors",
+    "tokenizer_dir": "tokenizer",
+    "transformer_buckets": [
+      {
+        "active_image_tokens_input": "active_image_tokens",
+        "active_tokens_input": "active_tokens",
+        "dynamic_tokens": true,
+        "hmm_path": "transformer/transformer_dynamic_6144.hmm",
+        "token_order": [
+          "caption",
+          "image"
+        ],
+        "tokens": 6144,
+        "total_tokens": 6656
+      }
+    ],
+    "vae_decoder_tiling": {
+      "tiles": [
+        {
+          "height": 512,
+          "hmm_path": "vae/vae_512x512.hmm",
+          "latent_overlap": 32,
+          "width": 512
+        }
+      ]
+    },
+    "vae_scale_factor": 8,
+    "weight_manifests": {
+      "text_encoder": "text_encoder/weights.bin.json",
+      "transformer": "transformer/weights.bin.json",
+      "vae": "vae/weights.bin.json"
+    }
+  }
+}

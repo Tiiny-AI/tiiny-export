@@ -1,0 +1,88 @@
+LLM THIRD-PARTY ATTRIBUTION INVENTORY
+=====================================
+
+Scope: `tiiny_export/exporters/llm/`.
+Tiiny Export's original code is licensed under the Apache License, Version 2.0
+(see the root LICENSE). This inventory does not relicense third-party works or
+grant redistribution rights for model checkpoints; source-code licenses,
+checkpoint licenses, and generated runtime packages are governed separately.
+
+All model families under `tiiny_export/exporters/llm/` target the native Craft
+backend (`craft/`). No bundled third-party `native/` or legacy `onnx/wrappers/`
+source files are shipped in this directory on the Craft release branch.
+
+ARCHITECTURAL REFERENCES AND ADAPTED COMPUTATION
+------------------------------------------------
+
+The Craft graph declarations and parameter bindings below implement forward
+computation compatible with upstream Hugging Face Transformers and vendor model
+definitions.
+
+Hugging Face Transformers (Apache-2.0; copy in `licenses/LICENSE.transformers.txt`)
+Comparison baseline: v5.16.1 (93c8b7b485963a10800c91f55304db6be211c2bd).
+
+- `gemma4/`:
+  Model reference: `src/transformers/models/gemma4/modeling_gemma4.py`
+  and `src/transformers/models/gemma4_unified/modeling_gemma4_unified.py`
+  Copyright 2026 The HuggingFace Team. All rights reserved.
+
+- `gemma4_e/`:
+  Model reference: `src/transformers/models/gemma4/modeling_gemma4.py`
+  Copyright 2026 The HuggingFace Team. All rights reserved.
+  `gemma4_e/craft/model.py` retains the upstream copyright reference for
+  adapted PLE / shared-KV / decoder equations expressed in `tiiny_craft`.
+
+- `gpt_oss/`:
+  Model reference: `src/transformers/models/gpt_oss/modeling_gpt_oss.py`
+  Copyright 2025 The HuggingFace Team. All rights reserved.
+
+- `llama/`:
+  Model reference: `src/transformers/models/llama/modeling_llama.py`
+  Copyright 2022 EleutherAI and the HuggingFace Inc. team. All rights reserved.
+
+- `ministral3/`:
+  Model reference: `src/transformers/models/ministral3/modeling_ministral3.py`
+  and `src/transformers/models/mistral3/modeling_mistral3.py`
+  Copyright 2025 HuggingFace Inc. team. All rights reserved.
+
+- `minicpmv4_5/` and `minicpmv4_6/`:
+  Native models and processors are loaded from installed `transformers` /
+  caller-supplied checkpoints at export time; Craft declarations express
+  SigLIP/resampler and language-model blocks without bundled upstream source.
+
+- `nemotron_h/`:
+  Model reference: `NVIDIA-Nemotron-3-Nano-4B/modeling_nemotron_h.py`
+  Copyright 2024 The HuggingFace Inc. team. Copyright 2025 NVIDIA CORPORATION.
+  Apache License, Version 2.0.
+
+- `qwen3/`, `qwen3_moe/`:
+  Model reference: `src/transformers/models/qwen3/modeling_qwen3.py`
+  and `src/transformers/models/qwen3_moe/modeling_qwen3_moe.py`
+  Copyright 2025 The Qwen team, Alibaba Group and the HuggingFace Inc. team.
+
+- `qwen3_5/`, `qwen3_5_moe/`:
+  Model reference: `src/transformers/models/qwen3_5/modeling_qwen3_5.py`
+  and `src/transformers/models/qwen3_5_moe/modeling_qwen3_5_moe.py`
+  Copyright 2025 The Qwen Team and The HuggingFace Inc. team.
+
+- `qwen3_vl/`, `qwen3_moe_vl/`:
+  Model reference: `src/transformers/models/qwen3_vl/modeling_qwen3_vl.py`
+  and `src/transformers/models/qwen3_vl_moe/modeling_qwen3_vl_moe.py`
+  Copyright 2025 The Qwen Team and The HuggingFace Inc. team.
+
+CHECKPOINT-SPECIFIC REFERENCE MATERIALS
+---------------------------------------
+
+License files under `licenses/` include reference copies for upstream code and
+checkpoint terms; their presence does not imply that any model weights ship in
+this repository or wheel:
+
+- `licenses/LICENSE.transformers.txt`: Hugging Face Transformers Apache-2.0 text.
+- `licenses/LICENSE.llama-3.1.txt`, `licenses/LICENSE.llama-3.2.txt`: reference
+  copies of Meta Llama 3.1 / 3.2 checkpoint licenses (separate from code terms).
+- `licenses/sources.json`: upstream URLs and SHA-256 digests for `licenses/`.
+
+Before distributing generated runtime packages (HMM graphs, weights, embeddings,
+or copied tokenizer/processor assets), review the applicable upstream checkpoint
+license and include any required notices and use-policy terms. See
+`docs/models/llm/` for per-family checkpoint references.

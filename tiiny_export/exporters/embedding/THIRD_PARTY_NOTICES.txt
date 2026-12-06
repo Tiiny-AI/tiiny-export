@@ -1,0 +1,39 @@
+EMBEDDING EXPORTER THIRD-PARTY ATTRIBUTION INVENTORY
+====================================================
+
+Scope: `tiiny_export/exporters/embedding/`.
+Tiiny Export's original code is licensed under the Apache License, Version 2.0
+(see the root LICENSE). This inventory does not relicense third-party works or
+grant redistribution rights for model checkpoints; source-code licenses,
+checkpoint licenses, and generated runtime packages are governed separately.
+
+All exporters under `tiiny_export/exporters/embedding/` target the native Craft
+backend (`craft/`). No bundled third-party `native/` or legacy `onnx/wrappers/`
+source files are shipped in this directory on the Craft release branch.
+
+ARCHITECTURAL REFERENCES
+------------------------
+
+- `nemotron_3_embedding/`:
+  Craft declarations implement Ministral3-style bidirectional attention with
+  masked mean pooling. Related Hugging Face Transformers attribution and
+  Apache-2.0 license copy: `../llm/THIRD_PARTY_NOTICES.txt` and
+  `../llm/licenses/LICENSE.transformers.txt`.
+
+- `qwen3_embedding/`, `qwen3_reranker/`:
+  Craft declarations implement Qwen3 embedding and reranker forward computation.
+  Related attribution: `../llm/THIRD_PARTY_NOTICES.txt`.
+
+- `qwen3_vl_embedding/`, `qwen3_vl_reranker/`:
+  Craft declarations implement Qwen3-VL multimodal embedding and reranker
+  computation (reference: `src/transformers/models/qwen3_vl/modeling_qwen3_vl.py`,
+  Copyright 2025 The Qwen Team and The HuggingFace Inc. team, Apache-2.0).
+  License copy: `../llm/licenses/LICENSE.transformers.txt`.
+
+CHECKPOINT TERMS
+----------------
+
+Checkpoint identifiers and metadata review references are listed in
+`docs/models/embedding/README.md` and each model page. Before distributing
+generated runtime packages, review the upstream license for the specific
+checkpoint you exported and carry any required notices.

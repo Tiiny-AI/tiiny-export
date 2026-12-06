@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tiiny_example"
+version = "0.1.0"
+description = "Terminal demos for tiiny_export runtime packages"
+readme = "README.md"
+requires-python = ">=3.12,<3.15"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Tiiny Inc." },
+]
+
+dependencies = [
+    "tiiny-runtime-base>=0.1.0; sys_platform == 'linux' and platform_machine == 'aarch64'",
+    "numpy",
+    "torch>=2.4,<3",
+    "transformers>=5.16.1",
+    "safetensors",
+    "pillow",
+    "sentencepiece>=0.2.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["tiiny_example*"]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tiiny_example/llm/special_tokenizers/mistral.py" = ["E501"]
+"**/tiiny_example/ocr/firered_ocr/demo.py" = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["tiiny_example"]
+lines-after-imports = 2
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = false

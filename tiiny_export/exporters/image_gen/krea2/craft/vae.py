@@ -1,0 +1,232 @@
+"""Single-frame AutoencoderKLQwenImage decoder for Krea 2."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+import tiiny_ir as tir
+
+from tiiny_craft import (
+    HMFP,
+    CheckpointBinding,
+    DerivedConstant,
+    QuantizationPolicy,
+    Resize2d,
+    Slice,
+    Tensor,
+    TensorTransform,
+    WeightQuantization,
+    add,
+    clip,
+    matmul,
+    mul,
+    nn,
+    reshape,
+    shape,
+    silu,
+    softmax,
+    transpose,
+)
+from tiiny_export.exporters.common.craft.graph import ComponentGraph, GraphBuilder
+
+
+@dataclass(frozen=True)
+class VAEConfig:
+    base_dim: int = 96
+    z_dim: int = 16
+    dim_mult: tuple[int, ...] = (1, 2, 4, 4)
+    num_res_blocks: int = 2
+    input_channels: int = 3
+    latents_mean: tuple[float, ...] = ()
+    latents_std: tuple[float, ...] = ()
+
+    @classmethod
+    def from_dict(cls, config: dict) -> VAEConfig:
+        values = {name: config[name] for name in cls.__dataclass_fields__ if name in config}
+        for name in ("dim_mult", "latents_mean", "latents_std"):
+            if name in values:
+                values[name] = tuple(values[name])
+        return cls(**values)
+
+    def __post_init__(self) -> None:
+        if len(self.dim_mult) != 4 or self.num_res_blocks < 1:
+            raise ValueError("Krea 2 VAE expects 4 spatial stages")
+        if len(self.latents_mean) != self.z_dim or len(self.latents_std) != self.z_dim:
+            raise ValueError("VAE latents_mean and latents_std must match z_dim")
+
+
+@dataclass(frozen=True)
+class ChannelTable:
+    values: tuple[float, ...]
+
+    def build(self) -> np.ndarray:
+        return np.asarray(self.values, np.float16).reshape(1, len(self.values), 1, 1)
+
+
+def _causal3d_to_2d(out_c: int, in_c: int, k: int) -> tuple[TensorTransform, ...]:
+    if k == 1:
+        return (TensorTransform("reshape", (out_c, in_c, 1, 1)),)
+    return (
+        TensorTransform.narrow(axis=2, start=k - 1, length=1),
+        TensorTransform("reshape", (out_c, in_c, k, k)),
+    )
+
+
+class ChannelRMSNorm(nn.Module):
+    def __init__(self, channels: int) -> None:
+        self.norm = nn.RMSNorm(channels, eps=1e-12)
+        self.set_checkpoint_bindings(
+            {"norm.weight": CheckpointBinding("gamma", (TensorTransform("reshape", (channels,)),))}
+        )
+
+    def forward(self, hidden: Tensor) -> Tensor:
+        return transpose(self.norm(transpose(hidden, (0, 2, 3, 1))), (0, 3, 1, 2))
+
+
+class DecoderResnet(nn.Module):
+    def __init__(self, in_c: int, out_c: int, bits: int) -> None:
+        precision = QuantizationPolicy(weights=WeightQuantization(bits=bits))
+        self.norm1 = ChannelRMSNorm(in_c)
+        self.conv1 = nn.Conv2d(in_c, out_c, 3, padding=1, precision=precision)
+        self.norm2 = ChannelRMSNorm(out_c)
+        self.conv2 = nn.Conv2d(out_c, out_c, 3, padding=1, precision=precision)
+        self.conv_shortcut = nn.Conv2d(in_c, out_c, 1, precision=precision) if in_c != out_c else None
+        bindings: dict[str, CheckpointBinding] = {
+            "conv1.weight": CheckpointBinding("conv1.weight", _causal3d_to_2d(out_c, in_c, 3)),
+            "conv2.weight": CheckpointBinding("conv2.weight", _causal3d_to_2d(out_c, out_c, 3)),
+        }
+        if self.conv_shortcut is not None:
+            bindings["conv_shortcut.weight"] = CheckpointBinding(
+                "conv_shortcut.weight", _causal3d_to_2d(out_c, in_c, 1)
+            )
+        self.set_checkpoint_bindings(bindings)
+
+    def forward(self, hidden: Tensor) -> Tensor:
+        shortcut = hidden if self.conv_shortcut is None else self.conv_shortcut(hidden)
+        x = self.conv1(silu(self.norm1(hidden)))
+        return add(shortcut, self.conv2(silu(self.norm2(x))))
+
+
+class DecoderAttention(nn.Module):
+    def __init__(self, channels: int, bits: int) -> None:
+        self.channels = channels
+        precision = QuantizationPolicy(weights=WeightQuantization(bits=bits))
+        self.norm = ChannelRMSNorm(channels)
+        self.to_qkv = nn.Conv2d(channels, 3 * channels, 1, precision=precision)
+        self.proj = nn.Conv2d(channels, channels, 1, precision=precision)
+
+    def forward(self, hidden: Tensor) -> Tensor:
+        b, c, h, w = shape(hidden)
+        qkv = transpose(reshape(self.to_qkv(self.norm(hidden)), (b, 1, 3 * c, h * w)), (0, 1, 3, 2))
+        q = mul(Slice(-1, 0, c)(qkv), c**-0.25)
+        k = mul(transpose(Slice(-1, c, 2 * c)(qkv), (0, 1, 3, 2)), c**-0.25)
+        v = Slice(-1, 2 * c, 3 * c)(qkv)
+        probs = softmax(matmul(q, k, precision=HMFP(8, 8)), dim=-1)
+        attended = reshape(transpose(matmul(probs, v, precision=HMFP(8, 8)), (0, 1, 3, 2)), (b, c, h, w))
+        return add(hidden, self.proj(attended))
+
+
+class Krea2VAEDecoder(nn.Model):
+    def __init__(self, config: VAEConfig, bits: int) -> None:
+        self.z_dim = config.z_dim
+        precision = QuantizationPolicy(weights=WeightQuantization(bits=bits))
+        self.latents_mean = DerivedConstant(
+            "vae.latents_mean", (1, config.z_dim, 1, 1), "float16", ChannelTable(config.latents_mean)
+        )
+        self.latents_std = DerivedConstant(
+            "vae.latents_std", (1, config.z_dim, 1, 1), "float16", ChannelTable(config.latents_std)
+        )
+        self.post_quant_conv = nn.Conv2d(config.z_dim, config.z_dim, 1, precision=precision)
+
+        dims = [config.base_dim * u for u in (config.dim_mult[-1], *reversed(config.dim_mult))]
+        self.conv_in = nn.Conv2d(config.z_dim, dims[0], 3, padding=1, precision=precision)
+        self.mid_resnet0 = DecoderResnet(dims[0], dims[0], bits)
+        self.mid_attention = DecoderAttention(dims[0], bits)
+        self.mid_resnet1 = DecoderResnet(dims[0], dims[0], bits)
+
+        bindings: dict[str, CheckpointBinding] = {
+            "post_quant_conv.weight": CheckpointBinding(
+                "post_quant_conv.weight", _causal3d_to_2d(config.z_dim, config.z_dim, 1)
+            ),
+            "conv_in.weight": CheckpointBinding("decoder.conv_in.weight", _causal3d_to_2d(dims[0], config.z_dim, 3)),
+            "conv_in.bias": CheckpointBinding("decoder.conv_in.bias"),
+        }
+        sub_prefixes: dict[str, str] = {
+            "mid_resnet0": "decoder.mid_block.resnets.0",
+            "mid_attention": "decoder.mid_block.attentions.0",
+            "mid_resnet1": "decoder.mid_block.resnets.1",
+        }
+        self.up_names: list[tuple[tuple[str, ...], str | None]] = []
+        for idx, (in_c, out_c) in enumerate(zip(dims[:-1], dims[1:], strict=True)):
+            if idx > 0:
+                in_c //= 2
+            res_names = []
+            cur_c = in_c
+            for layer in range(config.num_res_blocks + 1):
+                name = f"up_{idx}_res_{layer}"
+                setattr(self, name, DecoderResnet(cur_c, out_c, bits))
+                sub_prefixes[name] = f"decoder.up_blocks.{idx}.resnets.{layer}"
+                res_names.append(name)
+                cur_c = out_c
+            upsample = None
+            if idx < len(config.dim_mult) - 1:
+                upsample = f"up_{idx}_conv"
+                setattr(self, upsample, nn.Conv2d(out_c, out_c // 2, 3, padding=1, precision=precision))
+                bindings[f"{upsample}.weight"] = CheckpointBinding(
+                    f"decoder.up_blocks.{idx}.upsamplers.0.resample.1.weight"
+                )
+                bindings[f"{upsample}.bias"] = CheckpointBinding(
+                    f"decoder.up_blocks.{idx}.upsamplers.0.resample.1.bias"
+                )
+            self.up_names.append((tuple(res_names), upsample))
+
+        final_c = dims[-1]
+        self.norm_out = ChannelRMSNorm(final_c)
+        self.conv_out = nn.Conv2d(final_c, config.input_channels, 3, padding=1, precision=precision)
+        sub_prefixes["norm_out"] = "decoder.norm_out"
+        bindings["conv_out.weight"] = CheckpointBinding(
+            "decoder.conv_out.weight", _causal3d_to_2d(config.input_channels, final_c, 3)
+        )
+        bindings["conv_out.bias"] = CheckpointBinding("decoder.conv_out.bias")
+
+        for name, prefix in sub_prefixes.items():
+            sub = getattr(self, name)
+            for param_name, binding in sub.checkpoint_bindings(namespace=prefix).items():
+                bindings[f"{name}.{param_name}"] = binding
+        self.set_checkpoint_bindings(bindings)
+
+    def forward(self, latent_sample: Tensor) -> Tensor:
+        b, c, _, h, w = shape(latent_sample)
+        latents = reshape(latent_sample, (b, c, h, w))
+        latents = add(mul(latents, self.latents_std.value()), self.latents_mean.value())
+        latents = self.post_quant_conv(latents)
+        hidden = self.mid_resnet1(self.mid_attention(self.mid_resnet0(self.conv_in(latents))))
+        for res_names, upsample in self.up_names:
+            for name in res_names:
+                hidden = getattr(self, name)(hidden)
+            if upsample is not None:
+                cur_h, cur_w = shape(hidden)[-2:]
+                hidden = getattr(self, upsample)(Resize2d(size=(cur_h * 2, cur_w * 2), mode="nearest")(hidden))
+        image = self.conv_out(silu(self.norm_out(hidden)))
+        return clip(image, -1.0, 1.0)
+
+
+def build_vae(config: VAEConfig, *, tile_size: tuple[int, int] = (512, 512), bits: int = 8) -> ComponentGraph:
+    height, width = tile_size
+    scale = 2 ** (len(config.dim_mult) - 1)
+    if min(height, width) <= 0 or height % scale or width % scale:
+        raise ValueError("Krea 2 VAE tile dimensions must be positive multiples of 8")
+    builder = GraphBuilder(bits)
+    decode = builder.stage(Krea2VAEDecoder(config, bits))
+    latent = tir.TensorSpec((1, config.z_dim, 1, height // scale, width // scale))
+    graph = tir.GraphBuilder({"latent_sample": latent})
+    (lat,) = graph.inputs
+    program = graph.build({"sample": graph.call(decode, lat, outputs=1)})
+    return builder.finish(
+        f"vae_{width}x{height}",
+        "vae",
+        program,
+        {"latent_sample": latent},
+        {"sample": tir.TensorSpec((1, config.input_channels, height, width))},
+    )

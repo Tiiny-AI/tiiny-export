@@ -1,0 +1,52 @@
+name: New Model Exporter Request
+description: Request support for a new Hugging Face model or architecture family
+title: "[Model Request]: "
+labels: ["enhancement", "model-request"]
+body:
+  - type: input
+    id: model_name
+    attributes:
+      label: Model Name & Hugging Face Repository URL
+      description: Link to the upstream Hugging Face model repository or official release page.
+      placeholder: e.g. https://huggingface.co/org/model-name
+    validations:
+      required: true
+
+  - type: dropdown
+    id: family
+    attributes:
+      label: Model Family
+      options:
+        - LLM
+        - VLM (Vision-Language)
+        - Embedding / Reranker
+        - OCR
+        - Image Generation
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: license
+    attributes:
+      label: Upstream Model & Code License
+      description: License of the model weights and modeling code (e.g. Apache-2.0, MIT, Llama Community License).
+      placeholder: e.g. Apache-2.0
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Use Case & Technical Notes
+      description: Context lengths, resolutions, quantization preferences, or special architecture details (MoE, sliding window, custom tokenizer, etc.).
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: Contribution
+      options:
+        - label: I would be interested in contributing a PR for this model exporter.
+          required: false

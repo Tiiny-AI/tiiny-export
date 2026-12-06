@@ -1,0 +1,97 @@
+name: Bug Report
+description: Report an export, compilation, packaging, or numerical correctness issue
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please fill in all required fields below so maintainers can reproduce and diagnose the problem quickly.
+        If this is a security vulnerability, please use [GitHub Private Vulnerability Reporting](https://github.com/Tiiny-AI/tiiny-export/security/advisories/new) instead.
+
+  - type: input
+    id: model_type
+    attributes:
+      label: Model Type (`--model-type`)
+      description: Exact `--model-type` value passed to `tiiny-export` (see `tiiny_export/exporters/registry.py`).
+      placeholder: e.g. qwen3_0.6b, gemma4_26b_a4b, qwen_image_2.1
+    validations:
+      required: true
+
+  - type: input
+    id: checkpoint
+    attributes:
+      label: Source Checkpoint / Revision
+      description: Hugging Face repo ID (and commit SHA if known) or description of the local checkpoint used.
+      placeholder: e.g. Qwen/Qwen3-0.6B (main / <commit-sha>)
+    validations:
+      required: true
+
+  - type: textarea
+    id: command
+    attributes:
+      label: Failing Command
+      description: Exact CLI command that reproduces the issue (redact any private paths or tokens).
+      placeholder: |
+        tiiny-export --model-type qwen3_0.6b --model-dir /path/to/Qwen3-0.6B --max-concurrent 1
+      render: bash
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment Versions
+      description: Fill in the exact versions from the environment where the failure occurred.
+      value: |
+        - OS / Architecture: (e.g. Ubuntu 24.04 x86_64, macOS 15 arm64)
+        - Setup Method: (Docker `tiinyinc/tiiny_export_env:...` / Host wheel `--extra env`)
+        - `tiiny-export` commit or version:
+        - Python version:
+        - `transformers` version:
+        - `torch` version:
+        - `tiiny-export-env` / toolchain version (if host install):
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Problem Description (Expected vs. Actual)
+      description: Describe the failing stage, error behavior, or numerical discrepancy.
+    validations:
+      required: true
+
+  - type: textarea
+    id: artifacts_json
+    attributes:
+      label: "`artifacts.json` Manifest"
+      description: Paste `output/<package>/artifacts.json` (or `work_dirs/.../artifacts.json`). Write `N/A` only if the run failed before any manifest was written.
+      placeholder: |
+        {
+          "artifacts": { ... }
+        }
+      render: json
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error Logs (`output/<package>/logs/` or Terminal Output)
+      description: Paste the relevant traceback and logs from `output/<package>/logs/` or console output.
+      render: text
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Pre-submission Checks
+      options:
+        - label: I confirmed my installed `transformers` version meets the requirement in `tiiny_export/exporters/registry.py`.
+          required: true
+        - label: I checked `docs/troubleshooting.md` and existing issues for a known solution.
+          required: false
+        - label: I removed any credentials, tokens, or sensitive local information from commands and logs.
+          required: true

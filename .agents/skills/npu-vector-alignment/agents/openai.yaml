@@ -1,0 +1,4 @@
+interface:
+  display_name: "NPU Vector Alignment"
+  short_description: "Align Craft tensors to XH2 64-element vector width"
+  default_prompt: "Use $npu-vector-alignment to align non-64-aligned dimensions in this tiiny_craft graph at the producer side."

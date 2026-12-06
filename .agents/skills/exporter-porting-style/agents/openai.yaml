@@ -1,0 +1,4 @@
+interface:
+  display_name: "Exporter Porting Style"
+  short_description: "Enforce Craft exporter layout and porting rules"
+  default_prompt: "Use $exporter-porting-style to review or enforce Craft porting rules on this exporter."

@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a Security Vulnerability
+    url: https://github.com/Tiiny-AI/tiiny-export/security/advisories/new
+    about: Please report security issues privately rather than opening a public issue.
+  - name: Documentation & Troubleshooting
+    url: https://github.com/Tiiny-AI/tiiny-export/blob/main/docs/troubleshooting.md
+    about: Check the troubleshooting guide and model documentation before opening a bug report.

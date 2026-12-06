@@ -1,0 +1,4 @@
+interface:
+  display_name: "Model Export Planning"
+  short_description: "Plan Craft model export components and buckets"
+  default_prompt: "Use $model-export-planning to plan a tiiny_export Craft model export."

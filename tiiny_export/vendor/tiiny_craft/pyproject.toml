@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=79", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tiiny-craft"
+version = "0.1.0"
+description = "Thin logical operator builders for tiiny_ir and XH2 MLIR"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.26", "opt-einsum>=3.3,<4"]
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["tiiny_craft*"]
+
+[tool.setuptools.package-data]
+tiiny_craft = ["weights/*.cpp"]

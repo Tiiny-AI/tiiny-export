@@ -1,0 +1,28 @@
+OCR EXPORTER THIRD-PARTY ATTRIBUTION INVENTORY
+==============================================
+
+Scope: `tiiny_export/exporters/ocr/`.
+Tiiny Export's original code is licensed under the Apache License, Version 2.0
+(see the root LICENSE). This inventory does not relicense third-party works or
+grant redistribution rights for model checkpoints; source-code licenses,
+checkpoint licenses, and generated runtime packages are governed separately.
+
+CRAFT-ONLY EXPORTERS (NO BUNDLED THIRD-PARTY SOURCE)
+----------------------------------------------------
+
+All OCR exporters in this directory declare native Craft graphs (`craft/`) and
+load configs/weights from installed `transformers` or caller-supplied
+checkpoints at export time without bundling third-party source files:
+
+- `firered_ocr/` (Qwen3-VL architecture; see `../llm/THIRD_PARTY_NOTICES.txt`)
+- `minicpm_ocr/` (MiniCPM-V 4.6 / Qwen3.5 architecture; see `../llm/THIRD_PARTY_NOTICES.txt`)
+- `pp_ocrv6/` (PP-OCRv6 text recognition Craft declaration)
+- `unlimited_ocr/` (SAM ViT-B + CLIP-L-14-224 projector + DeepSeek-V2 MoE Craft declaration)
+- `unlimited_svg/` (SAM ViT-B + CLIP-L-14-224 projector + DeepSeek-V2 MoE SVG Craft declaration)
+
+CHECKPOINT TERMS
+----------------
+
+Consult each checkpoint's upstream repository and license terms (summarized in
+`docs/models/ocr/`) before redistributing generated runtime packages, weights,
+or tokenizer/processor assets.

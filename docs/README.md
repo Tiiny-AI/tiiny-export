@@ -1,0 +1,12 @@
+# Tiiny Export Documentation
+
+- [Architecture](architecture.md): components, artifacts, manifests, and runtime packages.
+- [Getting Started](getting-started.md): installation, full exports, stages, and packaging.
+- [Troubleshooting](troubleshooting.md): export, compilation, packaging, and numerical issues.
+- [Model Catalog](models/README.md): model-family components, limits, commands, and source entry points.
+- [CLI Reference](reference/cli.md): commands, options, and artifact workflows.
+- [Contributing Documentation](contributing.md): the model-page template and maintenance rules.
+- [Exporter Development](development.md): adding exporters and validation.
+- [Exporter Engineering Guides](exporter/README.md): export planning, native Craft graphs, numerical debugging, and NPU alignment.
+
+For an export, start with Getting Started and the applicable model page. Read Architecture and Exporter Development when changing an exporter. `tiiny_export/exporters/registry.py` (or `tiiny-export --help`) is the source of truth for supported model types.

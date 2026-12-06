@@ -1,0 +1,57 @@
+IMAGE GENERATION EXPORTER THIRD-PARTY ATTRIBUTION INVENTORY
+===========================================================
+
+Scope: `tiiny_export/exporters/image_gen/`.
+Tiiny Export's original code is licensed under the Apache License, Version 2.0
+(see the root LICENSE). This inventory does not relicense third-party works or
+grant redistribution rights for model checkpoints; source-code licenses,
+checkpoint licenses, and generated runtime packages are governed separately.
+
+BUNDLED THIRD-PARTY SOURCE CODE
+-------------------------------
+
+- `sensenova/native/models/neo_unify/`:
+  Files: `configuration_neo_chat.py`, `configuration_neo_vit.py`,
+  `modeling_fm_modules.py`, `modeling_neo_vit.py`.
+  Source: Adapted from OpenSenseNova/SenseNova-U1 (NEO-Unify),
+  https://github.com/OpenSenseNova/SenseNova-U1
+  License: Apache License, Version 2.0 (see the root LICENSE).
+  Local modifications: package import relocation for CPU ONNX export
+  (`sensenova_image_embedder_cpu_export.py` and
+  `sensenova_pixel_head_cpu_export.py`), Transformers v5 `rope_parameters`
+  compatibility helper, English translation of inline comments in
+  `modeling_neo_vit.py`, and `weights_only=True` on `torch.load` in
+  `modeling_fm_modules.py`.
+  Upstream inline references retained inside `modeling_fm_modules.py`:
+  - `openai/glide-text2im` (`glide_text2im/nn.py`, MIT)
+  - `facebookresearch/deit` (Apache-2.0)
+  - `facebookresearch/mae` (`util/pos_embed.py` citation on the unused
+    `get_2d_sincos_pos_embed` helper; `sensenova_pixel_head_cpu_export.py`
+    imports only `ConvDecoder`)
+
+CRAFT-ONLY EXPORTERS (NO BUNDLED THIRD-PARTY SOURCE)
+----------------------------------------------------
+
+The following model directories under `tiiny_export/exporters/image_gen/`
+declare native Craft graphs (`craft/`) and load upstream configs/weights from
+caller-supplied checkpoints or installed `transformers` / `diffusers` packages
+at export time without bundling third-party source files:
+
+- `anima/`
+- `ernie_image/`
+- `flux/`
+- `flux3_klein/`
+- `hidream_o1_image/`
+- `krea2/`
+- `minimax_h3_image/`
+- `moss_image/`
+- `qwenimage21/`
+- `stable_diffusion_3_5/`
+- `z_image_turbo/`
+
+CHECKPOINT TERMS
+----------------
+
+Consult each checkpoint's upstream repository and license terms (summarized in
+`docs/models/image-gen/`) before redistributing generated runtime packages,
+weights, tokenizers, or VAE/text-encoder artifacts.

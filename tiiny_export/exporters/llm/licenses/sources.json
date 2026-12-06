@@ -1,0 +1,24 @@
+{
+  "review_date": "2026-10-23",
+  "scope": "LLM attribution materials only; not a repository-wide license grant or redistribution clearance",
+  "materials": [
+    {
+      "file": "LICENSE.transformers.txt",
+      "source": "https://github.com/huggingface/transformers/blob/93c8b7b485963a10800c91f55304db6be211c2bd/LICENSE",
+      "sha256": "77fd4710def9ec3c0f6225800e0235f15a425abd4a8b03559127fcd782612049",
+      "scope": "Transformers-derived LLM code; includes upstream copyright statement"
+    },
+    {
+      "file": "LICENSE.llama-3.1.txt",
+      "source": "https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct/blob/0e9e39f249a16976918f6564b8830bc894c89659/LICENSE",
+      "sha256": "64e1b2889b7892e6bbe7a7ed5bfe6ff793c61f9d584345f8f41cf9f5cb30a369",
+      "scope": "Reference copy for Llama 3.1 weights; not a license for the Transformers Llama implementation"
+    },
+    {
+      "file": "LICENSE.llama-3.2.txt",
+      "source": "https://huggingface.co/meta-llama/Llama-3.2-3B-Instruct/blob/0cb88a4f764b7a12671c53f0838cd831a0843b95/LICENSE.txt",
+      "sha256": "0b4284c1f87029e67654c7953afa16279961632cf73dcfe33374c4c2f298fa35",
+      "scope": "Reference copy for Llama 3.2 weights; not a license for the Transformers Llama implementation"
+    }
+  ]
+}

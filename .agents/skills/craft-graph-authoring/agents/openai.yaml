@@ -1,0 +1,4 @@
+interface:
+  display_name: "Craft Graph Authoring"
+  short_description: "Author tiiny_craft NPU graphs and weight bindings"
+  default_prompt: "Use $craft-graph-authoring to implement or review a native tiiny_craft graph and weight binding."
