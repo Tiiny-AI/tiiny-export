@@ -6,6 +6,7 @@ description: Author or review native tiiny_craft NPU graphs and weight bindings 
 # Craft Graph Authoring
 
 - Before writing or reviewing a Craft exporter, read [Craft MLIR Backend](../../../docs/exporter/craft.md).
+- For graph module layout, single-source I/O boundaries, RAII submodules, and coding style patterns, read [Craft Graph Modules](../../../docs/exporter/conventions.md#craft-graph-modules) and [Parameter Flow and Cache Hygiene](../../../docs/exporter/architecture.md#parameter-flow-and-cache-hygiene).
 - For graph schedules, `CraftBuildGroup`, and `ports.json` contracts, read [Schedule Form](../../../docs/exporter/craft.md#schedule-form) and [Graph Interface](../../../docs/exporter/craft.md#graph-interface).
 - For checkpoint loading, weight packing, and `TensorTransform` rules, read [Weight Binding](../../../docs/exporter/craft.md#weight-binding).
 - For quantization groups and precision settings, read [Precision](../../../docs/exporter/craft.md#precision).

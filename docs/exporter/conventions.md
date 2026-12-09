@@ -231,16 +231,39 @@ per-layer embeddings) are exported as `.safetensors` files and declared in `spec
 in [Native Craft Backend](craft.md); this section fixes module responsibilities, headers,
 and style.
 
+### Choosing a Graph Style
+
+Use one graph-construction style consistently within a model directory; do not mix both
+within the same exporter:
+
+- **Declarative `@program` / `@component` (`define(...)`)**: use for single-tower models
+  with uniform layer loops and no dynamic token windowing or explicit workspace buffers
+  (e.g., standard dense/MoE LLMs, embeddings, simple encoders; see
+  [qwen3/craft/model.py](../../tiiny_export/exporters/llm/qwen3/craft/model.py)).
+- **Explicit `tir.GraphBuilder` (`craft/graph.py` + `compose_*`)**: use for multi-tower
+  models, dynamic token windowing (`graph.loop(active_tokens, ...)` / `graph.view`),
+  explicit `graph.buffer` reuse, cross-graph shared KV/state caches, or heterogeneous
+  segmented loops (all `image_gen` models and hybrid LLMs; see
+  [qwenimage21/craft/graph.py](../../tiiny_export/exporters/image_gen/qwenimage21/craft/graph.py)).
+
 ### Responsibilities
 
 - `craft/specs.py`: SDK-free `ComponentSpec`, `CraftBuildGroup`, quantization options,
   and `make_craft_bundle_exporter(...)`.
 - `craft/weights.py`: `CraftWeightResolver` subclass using shared
   `index_safetensors_dir` / `index_safetensors_file` helpers and `TensorTransform` rules.
-  Never mutate checkpoint files on disk.
-- `craft/<component>.py`: `tiiny_craft` / `common.craft.graph.GraphBuilder` modules and
-  `tiiny_ir` schedules declaring explicit input, output, and cache ports matching
-  `ports.json`.
+  Scope directory indexing (`checkpoint_dirs`) to the directories actually consumed by
+  each `weight_group`, and never mutate checkpoint files on disk.
+- `craft/graph.py`: all `build_*` graph boundary functions, explicit input/output
+  `TensorSpec` mappings, single-source `finish_graph` helpers, `CACHE_PORT_FORMAT`, and
+  cross-graph cache checks (e.g., `validate_cache_layouts`). Consolidating all graph
+  boundaries in `craft/graph.py` avoids 30–60 line per-graph wrapper files and presents
+  the whole model's graph I/O contracts in one place.
+- `craft/<component>.py` (or `craft/model.py` for single-tower models): `nn.Module` /
+  `nn.Model` layer declarations and pure `compose_*` dataflow functions operating on
+  `tir.TensorHandle` values. Import `GraphBuilder` directly from
+  `exporters.common.craft.graph` (never from sibling `.graph`) so the import DAG stays
+  strictly acyclic.
 - `craft/export.py`: `CraftExportPipeline` subclass implementing `graph_entries()`,
   `export_craft_bundle(...)`, and a `__main__`-guarded `main()`.
 
@@ -259,11 +282,103 @@ does not copy upstream code.
 
 ### Style
 
-- Prefer PEP 604/585 syntax (`dict[...]`, `list[...]`, `X | None`) in new code.
+- Prefer PEP 604/585 syntax (`dict[...]`, `list[...]`, `X | None`) and complete type
+  annotations on all configs, `__init__`, `forward`, `compose_*`, and `build_*`
+  signatures (use `CachePorts[T]` generics so `tir.TensorSpec` and `Tensor` share one
+  typed contract). Keep `nn.Model.forward` positional-or-keyword without default values
+  as required by `Module.as_block()`.
+- Declare graph `inputs` and outputs as explicit dict literals rather than `dict(zip(...))`.
+  Keep `tir.GraphBuilder(inputs)` and `graph.build(...)` in `craft/graph.py` (for
+  example via `finish_graph` mapping each output name to `(handle, spec)` once) so
+  `compose_*` stays free of hardcoded port names.
+- Do not subclass `GraphBuilder` just to branch on `component == "..."`; pass
+  `layer_input_format=...` explicitly when constructing cached graphs.
+- Follow RAII module construction: instantiate operator classes (`RoPE`, `MaskedAdd`,
+  `Resize2d`, `nn.AvgPool2d`, etc.) in `__init__`, not inline inside `forward`. Never
+  allocate a bare `nn.Module()` shell and mutate attributes or bindings onto it from an
+  outer class, or use dynamic `setattr` for `DerivedConstant` tables; define a small
+  typed `nn.Module` subclass that initializes its own children and bindings. Isolate
+  non-trivial `CheckpointBinding` / `TensorTransform` rules in `_configure_bindings()`.
+- Keep `forward()` readable: split deeply nested single-line tensor expressions into
+  named intermediate variables, avoid dummy placeholder arguments (use `None` in an
+  internal helper when a variant omits an input such as `mask`), and remove constant
+  uncontrollable switches or dead classes.
 - Keep port names, graph input/output ordering, and schedule signatures stable unless the
   matching runtime change ships in the same pull request.
 - Keep `specs.py`, `craft/specs.py`, `config_builder.py`, and `exporter.py` free of
   `tiiny_ir` / `tiiny_craft` imports at module import time.
+
+### Reference Patterns
+
+1. **Graph boundary (`craft/graph.py`) vs pure composer (`craft/<tower>.py`)**:
+
+   ```python
+   # craft/<tower>.py (imports GraphBuilder from common.craft.graph, never from .graph)
+   def compose_prefix_text(
+       builder: GraphBuilder,
+       graph: tir.GraphBuilder,
+       config: TransformerConfig,
+       *,
+       token_states: tir.TensorHandle,
+       ...,
+   ) -> tir.TensorHandle:
+       layers = builder.stage(...)
+       return graph.call(output, hidden, outputs=1)
+
+   # craft/graph.py (single source for I/O specs and port names)
+   def build_prefix_text(config: TransformerConfig, *, length: int = 512, bits: int = 8) -> ComponentGraph:
+       inputs = {"token_states": tir.TensorSpec((1, length, config.hidden_size)), ...}
+       builder = GraphBuilder(bits, layer_input_format=CACHE_PORT_FORMAT)
+       graph = tir.GraphBuilder(inputs)
+       token_states, ... = graph.inputs
+       prefix_state = compose_prefix_text(builder, graph, config, token_states=token_states, ...)
+       return finish_graph(
+           builder, graph, name=f"transformer_prefix_text_{length}", component="transformer_prefix_text",
+           inputs=inputs, outputs={"prefix_state": (prefix_state, tir.TensorSpec((1, 1, config.hidden_size)))},
+       )
+   ```
+
+2. **RAII submodules and `__init__` op construction**:
+
+   ```python
+   # Avoid: bare nn.Module() shell + outer attribute/binding mutation + inline op in forward
+   class Conditioning(nn.Model):
+       def __init__(self, hidden: int, bits: int) -> None:
+           self.modulation = nn.Module()
+           self.modulation.projection = nn.Linear(hidden, 4 * hidden, bits=bits, bias=False)
+           self.set_checkpoint_bindings({"modulation.projection.weight": CheckpointBinding("modulation.1.weight")})
+
+       def forward(self, x: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
+           return RoPE()(x, cos, sin)
+
+   # Prefer: typed RAII submodule owning its own binding + ops constructed in __init__
+   class Modulation(nn.Module):
+       def __init__(self, hidden: int, bits: int) -> None:
+           self.projection = nn.Linear(hidden, 4 * hidden, bits=bits, bias=False)
+           self.set_checkpoint_bindings({"projection.weight": CheckpointBinding("1.weight")})
+           self.rope = RoPE()
+
+       def forward(self, x: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
+           return self.rope(self.projection(silu(x)), cos, sin)
+   ```
+
+3. **Minimal per-group `CraftBuildGroup` (`craft/specs.py`)**:
+
+   ```python
+   # Only pass variable options and config files actually read by this group; keep fixed topology in specs.py.
+   CraftBuildGroup(
+       name="vision",
+       components=("vision",),
+       export_fn=_export_bundle,
+       params={"components": ("vision",), "weight_options": {"vision": weights["vision"]}},
+       checkpoint_configs=("text_encoder/config.json",),
+   )
+   ```
+
+See the maintained multi-tower reference implementation in
+[graph.py](../../tiiny_export/exporters/image_gen/qwenimage21/craft/graph.py),
+[transformer.py](../../tiiny_export/exporters/image_gen/qwenimage21/craft/transformer.py), and
+[specs.py](../../tiiny_export/exporters/image_gen/qwenimage21/craft/specs.py).
 
 ## Process Order
 
@@ -294,3 +409,7 @@ and `_build_model_post_steps()`. Do not splice a parent callback list by index.
   from the graph, and no field holds a sentence or a naming template.
 - No runtime `config.json` field was renamed without its runtime change, and no asset
   filename changed without the matching runtime change.
+- Craft graph boundaries live in `craft/graph.py` with explicit I/O dict literals and
+  single-source output port names; tower modules import `common.craft.graph.GraphBuilder`
+  acyclically, construct ops and RAII submodules in `__init__`, and avoid bare
+  `nn.Module()` shells, `dict(zip(...))`, or constant dead switches.
