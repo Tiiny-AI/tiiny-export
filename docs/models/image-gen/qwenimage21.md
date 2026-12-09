@@ -23,6 +23,11 @@ tiiny-export --model-type qwen_image_2.1 --model-dir /models/Qwen3-Image-2.1 --m
 ```
 
 `transformer` is a single build group publishing `transformer_prefix_text`, `transformer_prefix_image`, and `transformer_target_image` with one shared weight bundle.
+The image prefix applies a channel-sharding hint to its DiT block projections so
+their physical weights can share storage with the target graph. The text prefix
+also uses output-channel sharding for its attention output projection. It
+replicates the attention context across cores before that projection to match the
+target weight layout.
 
 ## Model Module Partitioning
 

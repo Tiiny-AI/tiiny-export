@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 
 import tiiny_ir as tir
+from mlir_hmcc import ir
+from mlir_hmcc.dialects import hmint
 
 from tiiny_craft import (
     CheckpointBinding,
@@ -21,10 +23,31 @@ from tiiny_craft import (
     tanh,
     transpose,
 )
+from tiiny_craft.runtime.dispatch import operation, register
 from tiiny_export.exporters.common.craft.graph import (
     interleaved_to_half_rotate_norm,
     interleaved_to_half_rotate_proj,
 )
+
+
+def _lower_projection_sharding(value: ir.Value, *, axis: int) -> ir.Value:
+    hmint.register_dialect(ir.Context.current)
+    return hmint.PseudoOp([value.type], [value], cycles=1, layout_str="", sharding_axis=axis).result
+
+
+@operation(_lower_projection_sharding)
+def _projection_sharding(value: Tensor, *, axis: int) -> Tensor: ...
+
+
+@register(_projection_sharding)
+def _torch_projection_sharding(_, value: Tensor, *, axis: int) -> Tensor:
+    del axis
+    return value
+
+
+class _ChannelShardedLinear(nn.Linear):
+    def forward(self, x: Tensor) -> Tensor:
+        return _projection_sharding(super().forward(x), axis=2)
 
 
 @dataclass(frozen=True)
@@ -110,13 +133,14 @@ class ImageInput(nn.Model):
 
 
 class Attention(nn.Module):
-    def __init__(self, config, length, bits, *, write_back, causal):
+    def __init__(self, config, length, bits, *, write_back, causal, linear=nn.Linear):
         self.length, self.heads, self.width = length, config.num_attention_heads, config.attention_head_dim
         hidden = config.hidden_size
-        self.to_q = nn.Linear(hidden, hidden, bits=bits, bias=False)
-        self.to_k = nn.Linear(hidden, hidden, bits=bits, bias=False)
-        self.to_v = nn.Linear(hidden, hidden, bits=bits, bias=False)
-        self.to_out = nn.Linear(hidden, hidden, bits=bits, bias=False)
+        self.to_q = linear(hidden, hidden, bits=bits, bias=False)
+        self.to_k = linear(hidden, hidden, bits=bits, bias=False)
+        self.to_v = linear(hidden, hidden, bits=bits, bias=False)
+        output_linear = _ChannelShardedLinear if causal else linear
+        self.to_out = output_linear(hidden, hidden, bits=bits, bias=False)
         self.norm_q = nn.RMSNorm(self.width, eps=1e-6)
         self.norm_k = nn.RMSNorm(self.width, eps=1e-6)
         self.cache = KVCache(write_back=write_back)
@@ -148,28 +172,42 @@ class Attention(nn.Module):
             value = self.attention(query, key, value, mask=mask, past_seq_length=past, current_input_length=current)
         else:
             value = self.attention(query, key, value, mask=mask)
-        return self.to_out(reshape(transpose(value, (0, 2, 1, 3)), (1, self.length, self.heads * self.width)))
+        context = reshape(transpose(value, (0, 2, 1, 3)), (1, self.length, self.heads * self.width))
+        if self.causal:
+            # The unit batch axis replicates the head-sharded context before the output projection.
+            context = _projection_sharding(context, axis=0)
+        return self.to_out(context)
 
 
 class FeedForward(nn.Module):
-    def __init__(self, hidden, intermediate, bits):
-        self.proj = nn.Linear(hidden, intermediate, bits=bits, bias=False)
-        self.gate_layer = nn.Linear(hidden, intermediate, bits=bits, bias=False)
-        self.out = nn.Linear(intermediate, hidden, bits=bits, bias=False)
+    def __init__(self, hidden, intermediate, bits, *, linear=nn.Linear):
+        self.proj = linear(hidden, intermediate, bits=bits, bias=False)
+        self.gate_layer = linear(hidden, intermediate, bits=bits, bias=False)
+        self.out = linear(intermediate, hidden, bits=bits, bias=False)
 
     def forward(self, hidden):
         return self.out(mul(silu(self.gate_layer(hidden)), self.proj(hidden)))
 
 
 class TransformerLayer(nn.Model):
-    def __init__(self, config, length, bits, *, write_back, causal, attention_bits=None, ffn_bits=None):
+    def __init__(
+        self, config, length, bits, *, write_back, causal, attention_bits=None, ffn_bits=None, shard_channels=False
+    ):
         self.hidden = config.hidden_size
+        linear = _ChannelShardedLinear if shard_channels else nn.Linear
         self.img_norm1 = nn.LayerNorm(self.hidden, eps=config.eps, elementwise_affine=False)
         self.img_norm2 = nn.LayerNorm(self.hidden, eps=config.eps, elementwise_affine=False)
         self.attn = Attention(
-            config, length, bits if attention_bits is None else attention_bits, write_back=write_back, causal=causal
+            config,
+            length,
+            bits if attention_bits is None else attention_bits,
+            write_back=write_back,
+            causal=causal,
+            linear=linear,
         )
-        self.img_mlp = FeedForward(self.hidden, self.hidden * config.mlp_ratio, bits if ffn_bits is None else ffn_bits)
+        self.img_mlp = FeedForward(
+            self.hidden, self.hidden * config.mlp_ratio, bits if ffn_bits is None else ffn_bits, linear=linear
+        )
 
     def forward(
         self,

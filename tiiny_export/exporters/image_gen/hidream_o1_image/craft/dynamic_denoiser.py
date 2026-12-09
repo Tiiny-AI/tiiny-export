@@ -16,6 +16,8 @@ from math import gcd
 from typing import Any
 
 import tiiny_ir as tir
+from mlir_hmcc import ir
+from mlir_hmcc.dialects import hmint
 
 from tiiny_craft import (
     CheckpointBinding,
@@ -33,6 +35,7 @@ from tiiny_craft import (
     transpose,
 )
 from tiiny_craft import static_attention as craft_static_attention
+from tiiny_craft.runtime.dispatch import operation, register
 from tiiny_export.exporters.common.craft.attention import pack_kv_if_hmfp8, packed_kv_cache, qkv_workspace_specs
 from tiiny_export.exporters.common.craft.dynamic import ceil_multiple, preferred_static_attention_config
 from tiiny_export.exporters.common.craft.graph import ComponentGraph, GraphBuilder
@@ -41,6 +44,21 @@ from tiiny_export.exporters.image_gen.hidream_o1_image.craft.denoiser import (
     DenoiserConfig,
     DenoiserMLP,
 )
+
+
+def _lower_projection_sharding(value: ir.Value, *, axis: int) -> ir.Value:
+    hmint.register_dialect(ir.Context.current)
+    return hmint.PseudoOp([value.type], [value], cycles=1, layout_str="", sharding_axis=axis).result
+
+
+@operation(_lower_projection_sharding)
+def _projection_sharding(value: Tensor, *, axis: int) -> Tensor: ...
+
+
+@register(_projection_sharding)
+def _torch_projection_sharding(_, value: Tensor, *, axis: int) -> Tensor:
+    del axis
+    return value
 
 
 @dataclass(frozen=True)
@@ -223,7 +241,10 @@ class TextPrefillLayer(nn.Model):
             prescaled=True,
         )
         merged = reshape(transpose(ctx, (0, 2, 1, 3)), (1, s, h * hd))
-        hidden = add(hidden, mul(attn.o_proj(merged), self.scale_inv))
+        # Replicate the context before sharding output channels to match the denoiser weights.
+        context = _projection_sharding(merged, axis=0)
+        projected = _projection_sharding(attn.o_proj(context), axis=2)
+        hidden = add(hidden, mul(projected, self.scale_inv))
         return add(hidden, self.mlp(self.post_attention_layernorm(hidden)))
 
 

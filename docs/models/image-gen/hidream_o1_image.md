@@ -25,6 +25,10 @@ tiiny-export --model-type hidream_o1_image_dev --model-dir /models/HiDream-O1-Im
 - **Copied assets:** `token_embedding.safetensors`, `vision_patch_embed.safetensors`, tokenizer files, and `scheduler/scheduler_config.json`.
 - **Prefix contract:** the 1024-token nonvisual budget (`max_text_tokens`) is independent of the 2560-token padded reference prefix (`reference_prefix_capacity`, covering up to `max_reference_images = 10` reference images with `10240` reference pixel tokens).
 
+Both Craft prefill graphs replicate the attention context before sharding the
+output projection by channel. This aligns the compiled projection weights with
+the windowed denoiser graphs so they can share storage.
+
 ## Notes and Limitations
 
 - The largest image bucket is 4224 tokens (64-aligned). Image dimensions must be divisible by 32; published output sizes include 2048×2048, 2400×1792 / 1792×2400, 2528×1696 / 1696×2528, 2752×1536 / 1536×2752, and 2560×1600 / 1600×2560 alongside smaller presets.

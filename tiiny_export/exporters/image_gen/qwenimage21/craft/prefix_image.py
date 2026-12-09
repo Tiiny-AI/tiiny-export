@@ -18,9 +18,17 @@ def build_prefix_image(config, *, length=1024, prefix_capacity=17024, bits=8, at
     builder = GraphBuilder(bits)
     conditioning = builder.stage(Conditioning(config, bits, row=1), "transformer")
     projection = builder.stage(ImageInput(config, bits), "transformer")
+    # Match the windowed target's physical projection weights at the larger prefix shape.
     layers = builder.stage(
         TransformerLayer(
-            config, length, bits, write_back=True, causal=False, attention_bits=attention_bits, ffn_bits=ffn_bits
+            config,
+            length,
+            bits,
+            write_back=True,
+            causal=False,
+            attention_bits=attention_bits,
+            ffn_bits=ffn_bits,
+            shard_channels=True,
         ),
         "transformer.transformer_blocks",
         indices=range(config.num_layers),
