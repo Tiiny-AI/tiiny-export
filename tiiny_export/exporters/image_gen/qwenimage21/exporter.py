@@ -14,6 +14,9 @@ from tiiny_export.exporters.image_gen.qwenimage21.config_builder import QwenImag
 from tiiny_export.exporters.image_gen.qwenimage21.specs import MODELS, component_dir_name
 
 
+_RUNTIME_ASSETS = ("processor/tokenizer_config.json", "scheduler/scheduler_config.json")
+
+
 class QwenImage21Exporter(BaseComponentPipelineExporter):
     backend = "craft"
 
@@ -46,17 +49,13 @@ class QwenImage21Exporter(BaseComponentPipelineExporter):
         from .craft.specs import build_component_specs
 
         specs = build_component_specs(self.config)
-        assets = (
+        assets = tuple(
             AssetSpec(
-                os.path.abspath(os.path.join(self.model_dir, "processor", "tokenizer_config.json")),
-                "processor/tokenizer_config.json",
+                os.path.abspath(os.path.join(self.model_dir, relative)),
+                relative,
                 required=True,
-            ),
-            AssetSpec(
-                os.path.abspath(os.path.join(self.model_dir, "scheduler", "scheduler_config.json")),
-                "scheduler/scheduler_config.json",
-                required=True,
-            ),
+            )
+            for relative in _RUNTIME_ASSETS
         )
         return [replace(spec, assets=assets) if spec.kind == "runtime" else spec for spec in specs]
 
@@ -77,7 +76,7 @@ class QwenImage21Exporter(BaseComponentPipelineExporter):
         return os.path.join(self.work_dir, f"{self.model_name}-{component_dir_name(spec.name)}")
 
     def _copy_tokenizer(self) -> None:
-        for relative in ("processor/tokenizer_config.json", "scheduler/scheduler_config.json"):
+        for relative in _RUNTIME_ASSETS:
             if not (Path(self.model_dir) / relative).is_file():
                 raise FileNotFoundError(f"missing runtime asset: {relative}")
         # `processor/` holds the Qwen3-VL processor and tokenizer; the scheduler lives under its own

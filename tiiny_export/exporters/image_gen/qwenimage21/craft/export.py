@@ -27,17 +27,21 @@ from tiiny_export.exporters.image_gen.qwenimage21.specs import (
     dynamic_target_capacity,
 )
 
-from .dynamic_target import build_dynamic_target
-from .package import validate_cache_layouts
-from .prefix_image import build_prefix_image
-from .prefix_text import build_prefix_text
+from .graph import (
+    build_dynamic_target,
+    build_prefix_image,
+    build_prefix_text,
+    build_text_encoder,
+    build_vae_decoder,
+    build_vae_encoder,
+    build_vision,
+    validate_cache_layouts,
+)
 from .specs import quantization_options
-from .text_encoder import TextConfig, build_text_encoder
+from .text_encoder import TextConfig
 from .transformer import TransformerConfig
 from .vae import VAEConfig
-from .vae_decoder import build_vae_decoder
-from .vae_encoder import build_vae_encoder
-from .vision import VisionConfig, build_vision
+from .vision import VisionConfig
 from .weights import QwenImageWeightResolver
 
 
@@ -50,7 +54,17 @@ COMPONENTS = (
     "vae_decoder",
     "vae_encoder",
 )
-TARGET_TOKENS = (dynamic_target_capacity(MODELS["qwen_image_2.1"]),)
+_MODEL_CONFIG = MODELS["qwen_image_2.1"]
+_PREFIX_IMAGE_TOKENS = max(h * w for h, w in _MODEL_CONFIG.vision_grids)
+_TARGET_CAPACITY = dynamic_target_capacity(_MODEL_CONFIG)
+_VAE_TILE = (_MODEL_CONFIG.vae_tile_size, _MODEL_CONFIG.vae_tile_size)
+_WEIGHT_GROUP_CHECKPOINT_DIRS: dict[str, tuple[str, ...]] = {
+    "text_encoder": ("text_encoder", "transformer"),
+    "vision": ("text_encoder",),
+    "transformer": ("transformer",),
+    "vae_decoder": ("vae",),
+    "vae_encoder": ("vae",),
+}
 
 
 def build_options(component: str) -> tir.BuildOptions:
@@ -76,47 +90,22 @@ class QwenImage21CraftPipeline(CraftExportPipeline):
         model_dir: str | Path,
         model_name: str = "qwen_image21",
         components: tuple[str, ...] = COMPONENTS,
-        text_length: int = 512,
-        text_cache_capacity: int = 8192,
-        prefix_capacity: int = DIT_PREFIX_CAPACITY,
-        prefix_image_tokens: int = 4352,
-        target_tokens: tuple[int, ...] = TARGET_TOKENS,
-        vision_grids: tuple[tuple[int, int], ...] = ((68, 64),),
-        vae_tile: tuple[int, int] = (512, 512),
-        bits: int = 8,
         weight_options: dict[str, dict[str, int]] | None = None,
     ) -> None:
         super().__init__(model_dir=model_dir, model_name=model_name)
         selected = tuple(components)
-        targets = tuple(int(t) for t in target_tokens)
-        grids = tuple((int(h), int(w)) for h, w in vision_grids)
+        resolved_weights = quantization_options(int8=False) if weight_options is None else weight_options
         if not selected or len(set(selected)) != len(selected) or set(selected) - set(COMPONENTS):
             raise ValueError("components must be a nonempty, unique selection")
-        if bits not in (4, 8) or not targets or len(set(targets)) != len(targets):
-            raise ValueError("require 4/8-bit weights and unique target buckets")
+        if any(bit not in (4, 8) for group_opts in resolved_weights.values() for bit in group_opts.values()):
+            raise ValueError("require 4/8-bit weights")
         self.components = selected
-        self.text_length = int(text_length)
-        self.text_cache_capacity = int(text_cache_capacity)
-        self.prefix_capacity = int(prefix_capacity)
-        self.prefix_image_tokens = int(prefix_image_tokens)
-        self.target_tokens = targets
-        self.vision_grids = grids
-        self.vae_tile = (int(vae_tile[0]), int(vae_tile[1]))
-        self.bits = bits
-        self.weight_options = quantization_options(int8=bits == 8) if weight_options is None else weight_options
+        self.weight_options = resolved_weights
 
     def worker_kwargs(self) -> dict[str, Any]:
         return {
             **super().worker_kwargs(),
             "components": list(self.components),
-            "text_length": self.text_length,
-            "text_cache_capacity": self.text_cache_capacity,
-            "prefix_capacity": self.prefix_capacity,
-            "prefix_image_tokens": self.prefix_image_tokens,
-            "target_tokens": list(self.target_tokens),
-            "vision_grids": [list(grid) for grid in self.vision_grids],
-            "vae_tile": list(self.vae_tile),
-            "bits": self.bits,
             "weight_options": self.weight_options,
         }
 
@@ -135,21 +124,31 @@ class QwenImage21CraftPipeline(CraftExportPipeline):
             outputs=built.outputs,
         )
 
+    def _load_text_config(self) -> TextConfig:
+        return TextConfig.from_dict(json.loads((self.model_dir / "text_encoder/config.json").read_text()))
+
+    def _load_vision_config(self) -> VisionConfig:
+        return VisionConfig.from_dict(json.loads((self.model_dir / "text_encoder/config.json").read_text()))
+
     def _load_dit_config(self) -> TransformerConfig:
         return TransformerConfig.from_dict(json.loads((self.model_dir / "transformer/config.json").read_text()))
 
+    def _load_vae_config(self) -> VAEConfig:
+        return VAEConfig.from_dict(json.loads((self.model_dir / "vae/config.json").read_text()))
+
     def graph_entries(self) -> list[GraphEntry]:
         entries: list[GraphEntry] = []
+        text_length = _MODEL_CONFIG.input_sequence_length
         if "text_encoder" in self.components:
             entries.append(
                 GraphEntry(
                     format_graph_name(self.model_name, "text_encoder"),
                     lambda: self._wrap_built_graph(
                         build_text_encoder(
-                            TextConfig.from_dict(json.loads((self.model_dir / "text_encoder/config.json").read_text())),
+                            self._load_text_config(),
                             self._load_dit_config(),
-                            length=self.text_length,
-                            cache_capacity=self.text_cache_capacity,
+                            length=text_length,
+                            cache_capacity=_MODEL_CONFIG.max_sequence_length,
                             **self.weight_options["text_encoder"],
                         ),
                         bucket="__default__",
@@ -157,17 +156,16 @@ class QwenImage21CraftPipeline(CraftExportPipeline):
                 )
             )
         if "vision" in self.components:
-            for h, w in self.vision_grids:
+            for h, w in _MODEL_CONFIG.vision_grids:
                 bucket = f"{w}x{h}"
                 entries.append(
                     GraphEntry(
                         format_graph_name(self.model_name, "vision", bucket),
                         lambda grid=(h, w), key=bucket: self._wrap_built_graph(
                             build_vision(
-                                VisionConfig.from_dict(
-                                    json.loads((self.model_dir / "text_encoder/config.json").read_text())
-                                ),
+                                self._load_vision_config(),
                                 grid=grid,
+                                max_grid_hw=_MODEL_CONFIG.vision_max_grid_hw,
                                 **self.weight_options["vision"],
                             ),
                             bucket=key,
@@ -177,57 +175,56 @@ class QwenImage21CraftPipeline(CraftExportPipeline):
         if "transformer_prefix_text" in self.components:
             entries.append(
                 GraphEntry(
-                    format_graph_name(self.model_name, "transformer_prefix_text", str(self.text_length)),
+                    format_graph_name(self.model_name, "transformer_prefix_text", str(text_length)),
                     lambda: self._wrap_built_graph(
                         build_prefix_text(
                             self._load_dit_config(),
-                            length=self.text_length,
-                            prefix_capacity=self.prefix_capacity,
+                            length=text_length,
+                            prefix_capacity=DIT_PREFIX_CAPACITY,
                             **self.weight_options["transformer"],
                         ),
-                        bucket=self.text_length,
+                        bucket=text_length,
                     ),
                 )
             )
         if "transformer_prefix_image" in self.components:
             entries.append(
                 GraphEntry(
-                    format_graph_name(self.model_name, "transformer_prefix_image", str(self.prefix_image_tokens)),
+                    format_graph_name(self.model_name, "transformer_prefix_image", str(_PREFIX_IMAGE_TOKENS)),
                     lambda: self._wrap_built_graph(
                         build_prefix_image(
                             self._load_dit_config(),
-                            length=self.prefix_image_tokens,
-                            prefix_capacity=self.prefix_capacity,
+                            length=_PREFIX_IMAGE_TOKENS,
+                            prefix_capacity=DIT_PREFIX_CAPACITY,
                             **self.weight_options["transformer"],
                         ),
-                        bucket=self.prefix_image_tokens,
+                        bucket=_PREFIX_IMAGE_TOKENS,
                     ),
                 )
             )
         if "transformer_target_image" in self.components:
-            for length in self.target_tokens:
-                entries.append(
-                    GraphEntry(
-                        format_graph_name(self.model_name, "transformer_target_image", str(length)),
-                        lambda tgt=length: self._wrap_built_graph(
-                            build_dynamic_target(
-                                self._load_dit_config(),
-                                length=tgt,
-                                prefix_capacity=self.prefix_capacity,
-                                **self.weight_options["transformer"],
-                            ),
-                            bucket=tgt,
+            entries.append(
+                GraphEntry(
+                    format_graph_name(self.model_name, "transformer_target_image", str(_TARGET_CAPACITY)),
+                    lambda: self._wrap_built_graph(
+                        build_dynamic_target(
+                            self._load_dit_config(),
+                            length=_TARGET_CAPACITY,
+                            prefix_capacity=DIT_PREFIX_CAPACITY,
+                            **self.weight_options["transformer"],
                         ),
-                    )
+                        bucket=_TARGET_CAPACITY,
+                    ),
                 )
+            )
         if "vae_decoder" in self.components:
             entries.append(
                 GraphEntry(
                     format_graph_name(self.model_name, "vae_decoder"),
                     lambda: self._wrap_built_graph(
                         build_vae_decoder(
-                            VAEConfig.from_dict(json.loads((self.model_dir / "vae/config.json").read_text())),
-                            tile=self.vae_tile,
+                            self._load_vae_config(),
+                            tile=_VAE_TILE,
                             **self.weight_options["vae"],
                         ),
                         bucket="__default__",
@@ -240,8 +237,8 @@ class QwenImage21CraftPipeline(CraftExportPipeline):
                     format_graph_name(self.model_name, "vae_encoder"),
                     lambda: self._wrap_built_graph(
                         build_vae_encoder(
-                            VAEConfig.from_dict(json.loads((self.model_dir / "vae/config.json").read_text())),
-                            tile=self.vae_tile,
+                            self._load_vae_config(),
+                            tile=_VAE_TILE,
                             **self.weight_options["vae"],
                         ),
                         bucket="__default__",
@@ -256,8 +253,12 @@ class QwenImage21CraftPipeline(CraftExportPipeline):
         registry: BindingRegistry,
         params_cache_dir: Path,
     ) -> QwenImageWeightResolver:
-        del weight_group
-        return QwenImageWeightResolver.from_component(self.model_dir, registry, cache_dir=params_cache_dir)
+        return QwenImageWeightResolver.from_component(
+            self.model_dir,
+            registry,
+            checkpoint_dirs=_WEIGHT_GROUP_CHECKPOINT_DIRS[weight_group],
+            cache_dir=params_cache_dir,
+        )
 
     def post_compile_check(
         self,
@@ -306,16 +307,6 @@ def export_craft_bundle(
     return pipeline.export_bundle(output_dir=output_dir, cache_dir=cache_dir, debug_dir=debug_dir)
 
 
-def _size(value: str) -> tuple[int, int]:
-    try:
-        height, width = map(int, value.lower().split("x"))
-    except ValueError as error:
-        raise argparse.ArgumentTypeError("expected HEIGHTxWIDTH") from error
-    if min(height, width) < 1:
-        raise argparse.ArgumentTypeError("dimensions must be positive")
-    return height, width
-
-
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("mlir", "compile"))
@@ -324,13 +315,6 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--model-name")
     parser.add_argument("--cache-dir")
     parser.add_argument("--components", choices=COMPONENTS, nargs="+", default=COMPONENTS)
-    parser.add_argument("--text-length", type=int, default=512)
-    parser.add_argument("--text-cache-capacity", type=int, default=8192)
-    parser.add_argument("--prefix-capacity", type=int, default=DIT_PREFIX_CAPACITY)
-    parser.add_argument("--prefix-image-tokens", type=int, default=4352)
-    parser.add_argument("--target-tokens", type=int, nargs="+", default=TARGET_TOKENS)
-    parser.add_argument("--vision-grids", type=_size, nargs="+", default=((68, 64),))
-    parser.add_argument("--vae-tile", type=_size, default=(512, 512))
     parser.add_argument("--int8", action="store_true")
     parser.add_argument("--quant-groups", type=parse_quant_groups)
     parser.add_argument("--emit-ir", choices=("auto", "always", "never"), default="auto")
@@ -345,8 +329,6 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("--max-concurrent must be nonnegative")
     args["model_name"] = args["model_name"] or Path(args["model_dir"]).resolve().name
     args["components"] = tuple(args["components"])
-    args["target_tokens"] = tuple(args["target_tokens"])
-    args["vision_grids"] = tuple(args["vision_grids"])
     args["weight_options"] = quantization_options(
         int8=args.pop("int8"),
         quant_groups=args.pop("quant_groups"),

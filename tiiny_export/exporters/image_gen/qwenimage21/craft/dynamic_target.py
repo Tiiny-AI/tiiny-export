@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from math import gcd
 
 import tiiny_ir as tir
 
@@ -23,12 +22,11 @@ from tiiny_craft import (
     transpose,
 )
 from tiiny_export.exporters.common.craft.graph import (
+    GraphBuilder,
     interleaved_to_half_rotate_norm,
     interleaved_to_half_rotate_proj,
 )
 from tiiny_export.exporters.common.craft.schedule import CopyHidden, copy_windowed_prefix
-
-from .graph import GraphBuilder
 from .transformer import (
     CachePorts,
     Conditioning,
@@ -39,22 +37,24 @@ from .transformer import (
 )
 
 
-class TargetWindowQKV(nn.Model):
+class TargetQKVAttention(nn.Module):
     def __init__(self, config: TransformerConfig, window: int, bits: int) -> None:
         self.window = window
         self.heads = config.num_attention_heads
         self.width = config.attention_head_dim
         self.hidden = config.hidden_size
-        self.img_norm1 = nn.LayerNorm(self.hidden, eps=config.eps, elementwise_affine=False)
-        self.attn = nn.Module()
-        self.attn.to_q = nn.Linear(self.hidden, self.hidden, bits=bits, bias=False)
-        self.attn.to_k = nn.Linear(self.hidden, self.hidden, bits=bits, bias=False)
-        self.attn.to_v = nn.Linear(self.hidden, self.hidden, bits=bits, bias=False)
-        self.attn.norm_q = nn.RMSNorm(self.width, eps=1e-6)
-        self.attn.norm_k = nn.RMSNorm(self.width, eps=1e-6)
+        self.to_q = nn.Linear(self.hidden, self.hidden, bits=bits, bias=False)
+        self.to_k = nn.Linear(self.hidden, self.hidden, bits=bits, bias=False)
+        self.to_v = nn.Linear(self.hidden, self.hidden, bits=bits, bias=False)
+        self.norm_q = nn.RMSNorm(self.width, eps=1e-6)
+        self.norm_k = nn.RMSNorm(self.width, eps=1e-6)
+        self.rope = RoPE()
+        self._configure_bindings()
+
+    def _configure_bindings(self) -> None:
         projection = interleaved_to_half_rotate_proj(self.heads, self.width, self.hidden)
         norm = interleaved_to_half_rotate_norm(self.width)
-        self.attn.set_checkpoint_bindings(
+        self.set_checkpoint_bindings(
             {
                 "to_q.weight": CheckpointBinding("to_q.weight", projection),
                 "to_k.weight": CheckpointBinding("to_k.weight", projection),
@@ -63,17 +63,29 @@ class TargetWindowQKV(nn.Model):
             }
         )
 
+    def forward(self, normed: Tensor, cosine: Tensor, sine: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+        shape = (1, self.window, self.heads, self.width)
+        flat = (1, self.window, self.hidden)
+        q_normed = self.norm_q(reshape(self.to_q(normed), shape))
+        k_normed = self.norm_k(reshape(self.to_k(normed), shape))
+        q = reshape(self.rope(q_normed, cosine, sine), flat)
+        k = transpose(self.rope(k_normed, cosine, sine), (0, 2, 1, 3))
+        v = transpose(reshape(self.to_v(normed), shape), (0, 2, 1, 3))
+        return q, k, v
+
+
+class TargetWindowQKV(nn.Model):
+    def __init__(self, config: TransformerConfig, window: int, bits: int) -> None:
+        self.hidden = config.hidden_size
+        self.img_norm1 = nn.LayerNorm(self.hidden, eps=config.eps, elementwise_affine=False)
+        self.attn = TargetQKVAttention(config, window, bits)
+
     def forward(
         self, hidden: Tensor, modulation: Tensor, cosine: Tensor, sine: Tensor
     ) -> tuple[Tensor, Tensor, Tensor]:
         scale1 = slice_tensor(modulation, -1, 0, self.hidden)
         normed = mul(self.img_norm1(hidden), add(scale1, 1))
-        shape = (1, self.window, self.heads, self.width)
-        flat = (1, self.window, self.hidden)
-        q = reshape(RoPE()(self.attn.norm_q(reshape(self.attn.to_q(normed), shape)), cosine, sine), flat)
-        k = transpose(RoPE()(self.attn.norm_k(reshape(self.attn.to_k(normed), shape)), cosine, sine), (0, 2, 1, 3))
-        v = transpose(reshape(self.attn.to_v(normed), shape), (0, 2, 1, 3))
-        return q, k, v
+        return self.attn(normed, cosine, sine)
 
 
 class TargetWindowPrepQ(nn.Model):
@@ -107,7 +119,7 @@ class TargetWindowCachedAttention(nn.Model):
         mask: Tensor,
         past: Tensor,
         current: Tensor,
-        ports: CachePorts,
+        ports: CachePorts[Tensor],
     ) -> Tensor:
         k_full = self.cache(key, ports.key, valid_length=past, current_length=current)
         v_full = self.cache(value, ports.value, valid_length=past, current_length=current)
@@ -115,13 +127,20 @@ class TargetWindowCachedAttention(nn.Model):
         return reshape(transpose(ctx, (0, 2, 1, 3)), (1, self.window, self.hidden))
 
 
+class TargetOutAttention(nn.Module):
+    def __init__(self, hidden: int, bits: int) -> None:
+        self.to_out = nn.Linear(hidden, hidden, bits=bits, bias=False)
+        self.set_checkpoint_bindings({"to_out.weight": CheckpointBinding("to_out.0.weight")})
+
+    def forward(self, context: Tensor) -> Tensor:
+        return self.to_out(context)
+
+
 class TargetWindowPost(nn.Model):
     def __init__(self, config: TransformerConfig, window: int, *, attention_bits: int, ffn_bits: int) -> None:
         self.window = window
         self.hidden = config.hidden_size
-        self.attn = nn.Module()
-        self.attn.to_out = nn.Linear(self.hidden, self.hidden, bits=attention_bits, bias=False)
-        self.attn.set_checkpoint_bindings({"to_out.weight": CheckpointBinding("to_out.0.weight")})
+        self.attn = TargetOutAttention(self.hidden, attention_bits)
         self.img_norm2 = nn.LayerNorm(self.hidden, eps=config.eps, elementwise_affine=False)
         self.img_mlp = FeedForward(self.hidden, self.hidden * config.mlp_ratio, ffn_bits)
 
@@ -129,71 +148,75 @@ class TargetWindowPost(nn.Model):
         gate1 = slice_tensor(modulation, -1, self.hidden, 2 * self.hidden)
         scale2 = slice_tensor(modulation, -1, 2 * self.hidden, 3 * self.hidden)
         gate2 = slice_tensor(modulation, -1, 3 * self.hidden, 4 * self.hidden)
-        attended = self.attn.to_out(context)
+
+        attended = self.attn(context)
         hidden = add(hidden, mul(tanh(gate1), attended))
-        return add(hidden, mul(tanh(gate2), self.img_mlp(mul(self.img_norm2(hidden), add(scale2, 1)))))
+
+        normed2 = mul(self.img_norm2(hidden), add(scale2, 1))
+        mlp_out = self.img_mlp(normed2)
+        return add(hidden, mul(tanh(gate2), mlp_out))
+
+
+class TargetNormOutLinear(nn.Module):
+    def __init__(self, hidden: int, bits: int) -> None:
+        self.linear = nn.Linear(hidden, hidden, bits=bits, bias=False)
+
+    def forward(self, conditioning: Tensor) -> Tensor:
+        return self.linear(silu(conditioning))
 
 
 class TargetFinalMod(nn.Model):
     def __init__(self, config: TransformerConfig, bits: int) -> None:
-        self.norm_out = nn.Module()
-        self.norm_out.linear = nn.Linear(config.hidden_size, config.hidden_size, bits=bits, bias=False)
+        self.norm_out = TargetNormOutLinear(config.hidden_size, bits)
 
     def forward(self, conditioning: Tensor) -> Tensor:
-        return self.norm_out.linear(silu(conditioning))
+        return self.norm_out(conditioning)
+
+
+class TargetNormOut(nn.Module):
+    def __init__(self, hidden: int, eps: float) -> None:
+        self.norm = nn.LayerNorm(hidden, eps=eps, elementwise_affine=False)
+
+    def forward(self, hidden: Tensor) -> Tensor:
+        return self.norm(hidden)
 
 
 class TargetWindowOutput(nn.Model):
     def __init__(self, config: TransformerConfig, bits: int) -> None:
-        self.norm_out = nn.Module()
-        self.norm_out.norm = nn.LayerNorm(config.hidden_size, eps=config.eps, elementwise_affine=False)
+        self.norm_out = TargetNormOut(config.hidden_size, config.eps)
         self.proj_out = nn.Linear(config.hidden_size, config.out_channels, bits=bits, bias=False)
 
     def forward(self, hidden: Tensor, scale: Tensor) -> Tensor:
-        return self.proj_out(mul(self.norm_out.norm(hidden), add(scale, 1)))
+        modulated = mul(self.norm_out(hidden), add(scale, 1))
+        return self.proj_out(modulated)
 
 
-def build_dynamic_target(
+def compose_dynamic_target(
+    builder: GraphBuilder,
+    graph: tir.GraphBuilder,
     config: TransformerConfig,
     *,
-    length: int = 16896,
-    prefix_capacity: int = 17024,
-    bits: int = 8,
-    attention_bits: int | None = None,
-    ffn_bits: int | None = None,
-):
-    """Build single-bucket dynamic Qwen-Image 2.1 target graph with windowed QKV/FFN."""
-    if length < 1 or length % 64 or prefix_capacity < 1 or prefix_capacity % 64:
-        raise ValueError("DiT bucket and prefix capacity must be positive and 64-aligned")
-    window = gcd(length, 512)
-    attn_bits = bits if attention_bits is None else attention_bits
-    mlp_bits = bits if ffn_bits is None else ffn_bits
-    width, head_dim = config.hidden_size, config.attention_head_dim
-
-    inputs = {
-        "latents": tir.TensorSpec((1, length, config.in_channels)),
-        "timestep_frequency": tir.TensorSpec((2, 256)),
-        "rope_cos": tir.TensorSpec((1, length, 1, head_dim)),
-        "rope_sin": tir.TensorSpec((1, length, 1, head_dim)),
-        "attention_mask": tir.TensorSpec((1, 1, 1, prefix_capacity + length)),
-        "past_seq_length": tir.TensorSpec((1,), "int32"),
-        "current_input_length": tir.TensorSpec((1,), "int32"),
-        "active_tokens": tir.TensorSpec((1,), "int32"),
-    }
-    outputs = {"sample": tir.TensorSpec((1, length, config.out_channels))}
-
-    builder = GraphBuilder(bits)
-    graph = tir.GraphBuilder(inputs)
-    (
-        latents,
-        timestep_frequency,
-        rope_cos,
-        rope_sin,
-        attention_mask,
-        past_seq_length,
-        current_input_length,
-        active_tokens,
-    ) = graph.inputs
+    latents: tir.TensorHandle,
+    timestep_frequency: tir.TensorHandle,
+    rope_cos: tir.TensorHandle,
+    rope_sin: tir.TensorHandle,
+    attention_mask: tir.TensorHandle,
+    past_seq_length: tir.TensorHandle,
+    current_input_length: tir.TensorHandle,
+    active_tokens: tir.TensorHandle,
+    sample_spec: tir.TensorSpec,
+    length: int,
+    prefix_capacity: int,
+    window: int,
+    bits: int,
+    attention_bits: int,
+    ffn_bits: int,
+) -> tir.TensorHandle:
+    """Wire the windowed dynamic-token DiT schedule over explicit workspace buffers."""
+    width = config.hidden_size
+    heads = config.num_attention_heads
+    head_dim = config.attention_head_dim
+    window_count = length // window
 
     conditioning_state, modulation = graph.call(
         builder.stage(Conditioning(config, bits, row=0), "transformer"),
@@ -201,7 +224,6 @@ def build_dynamic_target(
         outputs=2,
     )
 
-    heads = config.num_attention_heads
     state = graph.buffer(tir.TensorSpec((1, length, width)), name="hidden_workspace")
     residual = graph.buffer(tir.TensorSpec((1, length, width)), name="residual_workspace")
     query_buf = graph.buffer(tir.TensorSpec((1, length, width)), name="query")
@@ -211,7 +233,7 @@ def build_dynamic_target(
 
     proj_stage = builder.stage(ImageInput(config, bits), "transformer")
     with graph.loop(1) as layer:
-        with graph.loop(active_tokens, capacity=length // window, tile=window) as w_idx:
+        with graph.loop(active_tokens, capacity=window_count, tile=window) as w_idx:
             graph.call(
                 proj_stage,
                 graph.view(latents, (1, window, config.in_channels), axis=1, index=w_idx),
@@ -220,7 +242,7 @@ def build_dynamic_target(
             )
 
     qkv_stage = builder.stage(
-        TargetWindowQKV(config, window, attn_bits),
+        TargetWindowQKV(config, window, attention_bits),
         "transformer.transformer_blocks",
         indices=range(config.num_layers),
     )
@@ -234,14 +256,14 @@ def build_dynamic_target(
         native_io=True,
     )
     post_stage = builder.stage(
-        TargetWindowPost(config, window, attention_bits=attn_bits, ffn_bits=mlp_bits),
+        TargetWindowPost(config, window, attention_bits=attention_bits, ffn_bits=ffn_bits),
         "transformer.transformer_blocks",
         indices=range(config.num_layers),
     )
     copy_stage = builder.stage(CopyHidden())
 
     with graph.loop(config.num_layers) as layer:
-        with graph.loop(active_tokens, capacity=length // window, tile=window) as w_idx:
+        with graph.loop(active_tokens, capacity=window_count, tile=window) as w_idx:
             graph.call(
                 qkv_stage,
                 graph.view(state, (1, window, width), axis=1, index=w_idx),
@@ -255,7 +277,7 @@ def build_dynamic_target(
                 ),
                 layer=layer,
             )
-        with graph.loop(active_tokens, capacity=length // window, tile=window) as w_idx:
+        with graph.loop(active_tokens, capacity=window_count, tile=window) as w_idx:
             graph.call(
                 prep_q_stage,
                 graph.view(query_buf, (1, window, width), axis=1, index=w_idx),
@@ -294,10 +316,10 @@ def build_dynamic_target(
         )
 
     out_scale = graph.call(builder.stage(TargetFinalMod(config, bits), "transformer"), conditioning_state, outputs=1)
-    sample_buf = graph.buffer(outputs["sample"], name="sample")
+    sample_buf = graph.buffer(sample_spec, name="sample")
     out_stage = builder.stage(TargetWindowOutput(config, bits), "transformer")
     with graph.loop(1) as layer:
-        with graph.loop(active_tokens, capacity=length // window, tile=window) as w_idx:
+        with graph.loop(active_tokens, capacity=window_count, tile=window) as w_idx:
             graph.call(
                 out_stage,
                 graph.view(state, (1, window, width), axis=1, index=w_idx),
@@ -306,10 +328,4 @@ def build_dynamic_target(
                 layer=layer,
             )
 
-    return builder.finish(
-        f"transformer_target_image_{length}",
-        "transformer_target_image",
-        graph.build({"sample": sample_buf}),
-        inputs,
-        outputs,
-    )
+    return sample_buf
