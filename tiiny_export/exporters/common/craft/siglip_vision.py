@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -489,11 +489,7 @@ def build_siglip_dynamic_vision_encoder(
     )
     context = graph.buffer(tir.TensorSpec(qkv_shape), name="vision_context")
     tiles, head_tile = preferred_static_attention_config(heads, dim, capacity=capacity)
-    attention = replace(
-        bindings.stage(StaticAttentionStage(tiles=tiles, head_tile=head_tile)),
-        native_io=True,
-        codegen_backend="cpp-v2",
-    )
+    attention = bindings.stage(StaticAttentionStage(tiles=tiles, head_tile=head_tile), native_io=True)
 
     def emit_layer(source: Any, target: Any, indices: Sequence[int], layer: Any) -> None:
         projection = bindings.stage(

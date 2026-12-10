@@ -6,7 +6,7 @@ from tiiny_export.core.quantization import resolve_weight_groups
 from tiiny_export.exporters.common.component_spec import BucketSpec, ComponentSpec, CraftBuildGroup
 from tiiny_export.exporters.common.craft.dynamic import ceil_multiple, make_craft_bundle_exporter
 
-from ..specs import ErnieImageConfig, _parse_size, max_position_size_for_bucket
+from ..specs import ErnieImageConfig, max_position_size_for_bucket, parse_size
 
 
 def dynamic_image_capacity(cfg: ErnieImageConfig) -> int:
@@ -14,7 +14,7 @@ def dynamic_image_capacity(cfg: ErnieImageConfig) -> int:
     token_stride = cfg.vae_scale_factor * cfg.transformer_patch_size
     max_tokens = 0
     for size in (*cfg.image_sizes, *cfg.transformer_input_sizes):
-        width, height = _parse_size(size)
+        width, height = parse_size(size)
         if width % token_stride or height % token_stride:
             raise ValueError(f"Transformer image size {size} must be divisible by {token_stride}")
         max_tokens = max(max_tokens, (width // token_stride) * (height // token_stride))
@@ -22,8 +22,8 @@ def dynamic_image_capacity(cfg: ErnieImageConfig) -> int:
 
 
 def max_dynamic_position_size(cfg: ErnieImageConfig) -> tuple[int, int]:
-    max_h = max(_parse_size(size)[1] for size in (*cfg.image_sizes, *cfg.transformer_input_sizes))
-    max_w = max(_parse_size(size)[0] for size in (*cfg.image_sizes, *cfg.transformer_input_sizes))
+    max_h = max(parse_size(size)[1] for size in (*cfg.image_sizes, *cfg.transformer_input_sizes))
+    max_w = max(parse_size(size)[0] for size in (*cfg.image_sizes, *cfg.transformer_input_sizes))
     for bucket in cfg.transformer_input_sizes:
         bw, bh = max_position_size_for_bucket(cfg, bucket)
         max_h = max(max_h, bh)
@@ -72,24 +72,14 @@ def build_component_specs(cfg: ErnieImageConfig) -> list[ComponentSpec]:
 def build_groups(
     cfg: ErnieImageConfig, *, int8: bool = False, quant_groups: dict | None = None
 ) -> list[CraftBuildGroup]:
+    del cfg
     weights = quantization_options(int8=int8, quant_groups=quant_groups)
-    capacity = dynamic_image_capacity(cfg)
-    max_pos = max_dynamic_position_size(cfg)
-    vae_tile_sizes = tuple((_parse_size(size)[1], _parse_size(size)[0]) for size in cfg.vae_tile_sizes)
-    params = dict(
-        context_length=cfg.context_length,
-        input_sequence_length=cfg.input_sequence_length,
-        image_token_capacities=(capacity,),
-        max_position_size=max_pos,
-        vae_tile_sizes=vae_tile_sizes,
-    )
     return [
         CraftBuildGroup(
             name="text_encoder",
             components=("text_encoder",),
             export_fn=_export_bundle,
             params={
-                **params,
                 "components": ("text_encoder",),
                 "weight_options": {"text_encoder": weights["text_encoder"]},
             },
@@ -100,7 +90,6 @@ def build_groups(
             components=("transformer",),
             export_fn=_export_bundle,
             params={
-                **params,
                 "components": ("transformer",),
                 "weight_options": {"transformer": weights["transformer"]},
             },
@@ -111,7 +100,6 @@ def build_groups(
             components=("vae",),
             export_fn=_export_bundle,
             params={
-                **params,
                 "components": ("vae",),
                 "weight_options": {"vae": weights["vae"]},
             },

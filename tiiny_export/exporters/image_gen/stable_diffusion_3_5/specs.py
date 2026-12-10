@@ -8,7 +8,6 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class SD35Config:
     model_dir: str
-    supports_cfg: bool
     default_steps: int
     default_guidance_scale: float
     clip_sequence_length: int
@@ -17,11 +16,6 @@ class SD35Config:
     transformer_input_sizes: tuple[str, ...]
     vae_tile_sizes: tuple[str, ...]
     vae_tile_overlaps: dict[str, int]
-    clip_l_layers: int
-    clip_g_layers: int
-    t5_layers: int
-    transformer_layers: int
-    vae_layers: int
     embeddings: dict[str, tuple[str, str]]
     clip_l_hidden_size: int
     clip_l_projection_dim: int
@@ -38,11 +32,9 @@ class SD35Config:
     vae_scale_factor: int
     vae_scaling_factor: float
     vae_shift_factor: float
-    vae_latent_channels: int
 
 
 _SD35_LARGE_SHARED = dict(
-    supports_cfg=True,
     clip_sequence_length=77,
     t5_sequence_length=256,
     image_sizes=(
@@ -58,11 +50,6 @@ _SD35_LARGE_SHARED = dict(
     transformer_input_sizes=("512:512", "1024:1024", "1536:960"),
     vae_tile_sizes=("512:512", "768:768"),
     vae_tile_overlaps={"512:512": 16, "768:768": 24},
-    clip_l_layers=12,
-    clip_g_layers=32,
-    t5_layers=24,
-    transformer_layers=38,
-    vae_layers=8,
     embeddings={
         "clip_l": ("token_embedding.safetensors", "clip_l_token_embedding.safetensors"),
         "clip_g": ("token_embedding.safetensors", "clip_g_token_embedding.safetensors"),
@@ -87,7 +74,6 @@ _SD35_LARGE_SHARED = dict(
     vae_scale_factor=8,
     vae_scaling_factor=1.5305,
     vae_shift_factor=0.0609,
-    vae_latent_channels=16,
 )
 
 MODELS: dict[str, SD35Config] = {
@@ -114,17 +100,3 @@ def parse_size(size: str) -> tuple[int, int]:
 def transformer_token_count(image_size: str) -> int:
     width, height = parse_size(image_size)
     return (width // 16) * (height // 16)
-
-
-def transformer_bucket_for(cfg: SD35Config, image_size: str) -> str:
-    required_tokens = transformer_token_count(image_size)
-    buckets = sorted(cfg.transformer_input_sizes, key=transformer_token_count)
-    for bucket in buckets:
-        if transformer_token_count(bucket) >= required_tokens:
-            return bucket
-    raise ValueError(f"No transformer input size can cover image size {image_size}")
-
-
-def vae_latent_size(image_size: str, vae_scale_factor: int = 8) -> tuple[int, int]:
-    width, height = parse_size(image_size)
-    return width // vae_scale_factor, height // vae_scale_factor

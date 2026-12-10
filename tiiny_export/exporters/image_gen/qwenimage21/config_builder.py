@@ -18,6 +18,7 @@ from tiiny_export.exporters.common.craft.dynamic import (
 )
 from tiiny_export.exporters.image_gen.qwenimage21.specs import (
     DIT_PREFIX_CAPACITY,
+    DIT_WINDOW_TOKENS,
     MODELS,
     QwenImage21Config,
     parse_size,
@@ -80,27 +81,18 @@ class QwenImage21ConfigBuilder:
         dyn_targets = dynamic_component_keys(
             artifact_registry, "transformer_target_image", Path(self._output_dir or ".")
         )
-        if dyn_targets is not None:
-            target_buckets = [
-                {
-                    "tokens": int(capacity),
-                    "hmm_path": self._required_hmm(artifact_registry, "transformer_target_image", capacity),
-                    "dynamic_tokens": True,
-                    "active_tokens_input": "active_tokens",
-                    "window_tokens": 512,
-                }
-                for capacity in sorted(int(k) for k in dyn_targets)
-            ]
-        else:
-            target_buckets = [
-                {
-                    "width": parse_size(size)[0],
-                    "height": parse_size(size)[1],
-                    "tokens": capacity,
-                    "hmm_path": self._required_hmm(artifact_registry, "transformer_target_image", capacity),
-                }
-                for size, capacity in cfg.target_profiles
-            ]
+        if dyn_targets is None:
+            raise RuntimeError("Component 'transformer_target_image' must expose dynamic 'active_tokens' port")
+        target_buckets = [
+            {
+                "tokens": int(capacity),
+                "hmm_path": self._required_hmm(artifact_registry, "transformer_target_image", capacity),
+                "dynamic_tokens": True,
+                "active_tokens_input": "active_tokens",
+                "window_tokens": DIT_WINDOW_TOKENS,
+            }
+            for capacity in sorted(int(k) for k in dyn_targets)
+        ]
 
         config_json = {
             "model_type": self._model_type,
@@ -130,7 +122,7 @@ class QwenImage21ConfigBuilder:
             "tokenizer_dir": "processor",
             "token_embedding_path": cfg.embeddings["token_embedding.safetensors"],
             "text_encoder_hmm_path": text_hmm,
-            "text_cache_capacity": 8192,
+            "text_cache_capacity": cfg.max_sequence_length,
             "text_prefill_length": cfg.input_sequence_length,
             "text_hidden_size": 4096,
             "deepstack_taps": DEEPSTACK_TAPS,

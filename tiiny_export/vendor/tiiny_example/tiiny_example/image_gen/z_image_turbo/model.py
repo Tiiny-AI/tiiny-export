@@ -50,6 +50,8 @@ class ZImageModel:
             weights["vae"],
             scale=cfg["vae_scale_factor"],
         )
+        self.vae_scaling_factor = cfg.get("vae_scaling_factor", 0.3611)
+        self.vae_shift_factor = cfg.get("vae_shift_factor", 0.1159)
         self.scheduler = load_scheduler(root / "scheduler/scheduler_config.json")
         shape = self.transformer_buckets[0].graph.input_shapes
         self.text_capacity = shape[1][0]
@@ -97,7 +99,10 @@ class ZImageModel:
         latents = torch.randn(1, channels, h * 2, w * 2, generator=torch.Generator().manual_seed(seed))
         image_mask = key_mask(count, capacity)
         scheduler = self.scheduler
-        scheduler.set_timesteps(steps, mu=0.5 + (count - 256) * (1.15 - 0.5) / (4096 - 256))
+        scheduler.set_timesteps(
+            sigmas=torch.linspace(1.0, 1.0 / steps, steps).numpy(),
+            mu=0.5 + (count - 256) * (1.15 - 0.5) / (4096 - 256),
+        )
 
         def predict(condition, t):
             length = condition.shape[0]
@@ -153,6 +158,6 @@ class ZImageModel:
                 logger.info("Denoise %d/%d", i + 1, steps)
         finally:
             dit.close()
-        image = self.vae.decode(latents)
+        image = self.vae.decode(latents / self.vae_scaling_factor + self.vae_shift_factor)
         logger.info("Generated %dx%d image in %.2fs", image.width, image.height, time.perf_counter() - started)
         return image

@@ -1,8 +1,10 @@
+"""Component-pipeline exporter for Anima."""
+
 from __future__ import annotations
 
 import os
 import shutil
-from typing import Callable
+from collections.abc import Callable
 
 from tiiny_export.core.postprocess import copy_tokenizer_files
 from tiiny_export.exporters.common.component_pipeline import BaseComponentPipelineExporter

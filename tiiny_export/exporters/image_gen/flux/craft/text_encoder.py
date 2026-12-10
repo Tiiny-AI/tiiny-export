@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import tiiny_ir as tir
@@ -23,7 +24,7 @@ from tiiny_craft import (
     silu,
     transpose,
 )
-from tiiny_export.exporters.common.craft.graph import ComponentGraph, GraphBuilder
+from tiiny_export.exporters.common.craft.graph import GraphBuilder
 
 
 @dataclass(frozen=True)
@@ -38,7 +39,7 @@ class TextConfig:
     rope_theta: float = 1e6
 
     @classmethod
-    def from_dict(cls, config: dict) -> TextConfig:
+    def from_dict(cls, config: dict[str, Any]) -> TextConfig:
         if config.get("hidden_act", "silu") != "silu" or config.get("attention_bias", False):
             raise ValueError("Flux.2 text encoder requires Qwen3 SiLU/bias-free configuration")
         if config.get("rope_scaling"):
@@ -100,15 +101,18 @@ class TextAttention(nn.Module):
         self.o_proj = nn.Linear(self.heads * self.width, config.hidden_size, bits=bits, bias=False)
         self.q_norm = nn.RMSNorm(self.width, eps=config.rms_norm_eps)
         self.k_norm = nn.RMSNorm(self.width, eps=config.rms_norm_eps)
+        self.rope = RoPE()
 
     def forward(self, hidden: Tensor) -> Tensor:
-        query = self.q_norm(reshape(self.q_proj(hidden), (1, self.length, self.heads, self.width)))
-        key = self.k_norm(reshape(self.k_proj(hidden), (1, self.length, self.kv_heads, self.width)))
-        value = transpose(reshape(self.v_proj(hidden), (1, self.length, self.kv_heads, self.width)), (0, 2, 1, 3))
+        q_shape = (1, self.length, self.heads, self.width)
+        kv_shape = (1, self.length, self.kv_heads, self.width)
+        query = self.q_norm(reshape(self.q_proj(hidden), q_shape))
+        key = self.k_norm(reshape(self.k_proj(hidden), kv_shape))
+        value = transpose(reshape(self.v_proj(hidden), kv_shape), (0, 2, 1, 3))
         cosine = self.cosine.value()
         sine = self.sine.value()
-        query = mul(transpose(RoPE()(query, cosine, sine), (0, 2, 1, 3)), self.width**-0.5)
-        key = transpose(RoPE()(key, cosine, sine), (0, 2, 3, 1))
+        query = mul(transpose(self.rope(query, cosine, sine), (0, 2, 1, 3)), self.width**-0.5)
+        key = transpose(self.rope(key, cosine, sine), (0, 2, 3, 1))
         scores = group_matmul(query, key, self.heads // self.kv_heads, precision=HMFP(8, 8))
         probabilities = masked_softmax(scores, 0)
         attended = group_matmul(probabilities, value, self.heads // self.kv_heads, precision=HMFP(8, 8))
@@ -150,31 +154,24 @@ class StackHiddenStates3(nn.Model):
         return concat((h0, h1, h2), -1)
 
 
-def build_text_encoder(
+def compose_text_encoder(
+    builder: GraphBuilder,
+    graph: tir.GraphBuilder,
     config: TextConfig,
     *,
-    context_length: int = 512,
-    output_layers: tuple[int, int, int] = (9, 18, 27),
-    bits: int = 8,
+    inputs_embeds: tir.TensorHandle,
+    context_length: int,
+    output_layers: tuple[int, int, int],
+    bits: int,
     attention_bits: int | None = None,
     ffn_bits: int | None = None,
-) -> ComponentGraph:
-    if context_length < 64 or context_length % 64:
-        raise ValueError("context length must be a positive multiple of 64")
-    if len(output_layers) != 3 or tuple(sorted(output_layers)) != output_layers or len(set(output_layers)) != 3:
-        raise ValueError("Flux.2 text encoder requires three strictly increasing 1-based output_layers")
-    if output_layers[0] < 1 or output_layers[-1] > config.num_hidden_layers:
-        raise ValueError("output_layers exceed text encoder num_hidden_layers")
-
-    builder = GraphBuilder(bits)
-    hidden_spec = tir.TensorSpec((1, context_length, config.hidden_size))
-    out_spec = tir.TensorSpec((1, context_length, len(output_layers) * config.hidden_size))
+) -> tir.TensorHandle:
+    """Register Qwen3 text encoder stages and stack the requested hidden-state taps."""
 
     def _make_layer() -> TextLayer:
         return TextLayer(config, context_length, bits, attention_bits=attention_bits, ffn_bits=ffn_bits)
 
-    graph = tir.GraphBuilder({"inputs_embeds": hidden_spec})
-    (current,) = graph.inputs
+    current = inputs_embeds
     taps = []
     start = 0
     for stop in output_layers:
@@ -189,14 +186,5 @@ def build_text_encoder(
         taps.append(current)
         start = stop
 
-    stack_stage = tir.stage(StackHiddenStates3().as_block())
-    stacked = graph.call(stack_stage, taps[0], taps[1], taps[2], outputs=1)
-    program = graph.build({"stack_hidden_states": stacked})
-
-    return builder.finish(
-        f"text_encoder_{context_length}",
-        "text_encoder",
-        program,
-        {"inputs_embeds": hidden_spec},
-        {"stack_hidden_states": out_spec},
-    )
+    stack_stage = builder.stage(StackHiddenStates3())
+    return graph.call(stack_stage, taps[0], taps[1], taps[2], outputs=1)

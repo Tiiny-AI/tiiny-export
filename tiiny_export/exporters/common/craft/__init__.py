@@ -24,6 +24,7 @@ _LAZY_EXPORTS = {
     "GraphBuilder": ("graph", "GraphBuilder"),
     "GraphEntry": ("pipeline", "GraphEntry"),
     "GroupedAttentionStage": ("attention", "GroupedAttentionStage"),
+    "KeepToAttentionMask": ("graph", "KeepToAttentionMask"),
     "LookupAsset": ("artifacts", "LookupAsset"),
     "MeanGroupedAttentionStage": ("attention", "MeanGroupedAttentionStage"),
     "QuantPrecision": ("llm", "QuantPrecision"),

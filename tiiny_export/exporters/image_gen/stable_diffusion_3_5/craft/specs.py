@@ -65,32 +65,38 @@ def build_groups(
     cfg: SD35Config, *, int8: bool = False, quant_groups: dict | None = None
 ) -> list[CraftBuildGroup]:
     weights = quantization_options(int8=int8, quant_groups=quant_groups)
-    params = dict(
-        clip_sequence_length=cfg.clip_sequence_length,
-        t5_sequence_length=cfg.t5_sequence_length,
-        image_token_capacities=(dynamic_image_capacity(cfg),),
-        vae_tile_sizes=tuple((parse_size(s)[1], parse_size(s)[0]) for s in cfg.vae_tile_sizes),
-    )
     return [
         CraftBuildGroup(
             name="clip_l",
             components=("clip_l",),
             export_fn=_export_bundle,
-            params={**params, "components": ("clip_l",), "weight_options": {"clip_l": weights["clip_l"]}},
+            params={
+                "components": ("clip_l",),
+                "clip_sequence_length": cfg.clip_sequence_length,
+                "weight_options": {"clip_l": weights["clip_l"]},
+            },
             checkpoint_configs=("text_encoder/config.json",),
         ),
         CraftBuildGroup(
             name="clip_g",
             components=("clip_g",),
             export_fn=_export_bundle,
-            params={**params, "components": ("clip_g",), "weight_options": {"clip_g": weights["clip_g"]}},
+            params={
+                "components": ("clip_g",),
+                "clip_sequence_length": cfg.clip_sequence_length,
+                "weight_options": {"clip_g": weights["clip_g"]},
+            },
             checkpoint_configs=("text_encoder_2/config.json",),
         ),
         CraftBuildGroup(
             name="t5",
             components=("t5",),
             export_fn=_export_bundle,
-            params={**params, "components": ("t5",), "weight_options": {"t5": weights["t5"]}},
+            params={
+                "components": ("t5",),
+                "t5_sequence_length": cfg.t5_sequence_length,
+                "weight_options": {"t5": weights["t5"]},
+            },
             checkpoint_configs=("text_encoder_3/config.json",),
         ),
         CraftBuildGroup(
@@ -98,8 +104,10 @@ def build_groups(
             components=("transformer",),
             export_fn=_export_bundle,
             params={
-                **params,
                 "components": ("transformer",),
+                "clip_sequence_length": cfg.clip_sequence_length,
+                "t5_sequence_length": cfg.t5_sequence_length,
+                "image_token_capacities": (dynamic_image_capacity(cfg),),
                 "weight_options": {"transformer": weights["transformer"]},
             },
             checkpoint_configs=("transformer/config.json",),
@@ -108,7 +116,11 @@ def build_groups(
             name="vae",
             components=("vae",),
             export_fn=_export_bundle,
-            params={**params, "components": ("vae",), "weight_options": {"vae": weights["vae"]}},
+            params={
+                "components": ("vae",),
+                "vae_tile_sizes": tuple((parse_size(s)[1], parse_size(s)[0]) for s in cfg.vae_tile_sizes),
+                "weight_options": {"vae": weights["vae"]},
+            },
             checkpoint_configs=("vae/config.json",),
         ),
     ]

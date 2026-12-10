@@ -8,11 +8,19 @@ from typing import Any
 from tiiny_export.exporters.common.component_spec import ArtifactRegistry
 from tiiny_export.exporters.common.craft.dynamic import dynamic_component_keys, relpath_or_same
 
+from .specs import MOSSImageConfig
+
 
 class MOSSImageConfigBuilder:
     """Build the MOSS Image runtime config from materialized artifacts."""
 
-    def __init__(self, model_type: str, config: Any, registry: ArtifactRegistry, output_dir: str | Path) -> None:
+    def __init__(
+        self,
+        model_type: str,
+        config: MOSSImageConfig,
+        registry: ArtifactRegistry,
+        output_dir: str | Path,
+    ) -> None:
         self.model_type = model_type
         self.config = config
         self.registry = registry
@@ -23,10 +31,13 @@ class MOSSImageConfigBuilder:
         root = Path(self.output_dir or ".")
         dyn_cond = dynamic_component_keys(self.registry, "transformer", root)
         dyn_uncond = dynamic_component_keys(self.registry, "transformer_uncond", root)
-        if (dyn_cond is None) != (dyn_uncond is None):
-            raise RuntimeError("Mixed fixed/dynamic MOSS Image transformer branches; re-export the transformer group")
-        is_dynamic = dyn_cond is not None
-        sequence_lengths = sorted(int(key) for key in dyn_cond) if is_dynamic else list(self.config.joint_lengths)
+        if dyn_cond is None or dyn_uncond is None:
+            raise RuntimeError(
+                "Components 'transformer' and 'transformer_uncond' must expose dynamic 'active_tokens' port"
+            )
+        if set(dyn_cond) != set(dyn_uncond):
+            raise RuntimeError("Mismatched MOSS Image transformer/transformer_uncond buckets; re-export transformer")
+        sequence_lengths = sorted(int(key) for key in dyn_cond)
         artifacts = {
             component: {
                 str(key): relpath_or_same(path, self.output_dir)
@@ -42,10 +53,9 @@ class MOSSImageConfigBuilder:
             layout="image_text_tokens",
             sequence_lengths=sequence_lengths,
             output_format="velocity_tokens",
+            dynamic_tokens=True,
+            active_tokens_input="active_tokens",
         )
-        if is_dynamic:
-            dit_cfg["dynamic_tokens"] = True
-            dit_cfg["active_tokens_input"] = "active_tokens"
         model_name = {
             "moss_image_base": "MOSS-Image-Base",
             "moss_image_sft": "MOSS-Image-SFT",
@@ -101,5 +111,10 @@ class MOSSImageConfigBuilder:
         return result
 
 
-def build_config(model_type, config, registry: ArtifactRegistry, output_dir):
+def build_config(
+    model_type: str,
+    config: MOSSImageConfig,
+    registry: ArtifactRegistry,
+    output_dir: str | Path,
+) -> dict[str, Any]:
     return MOSSImageConfigBuilder(model_type, config, registry, output_dir).build()

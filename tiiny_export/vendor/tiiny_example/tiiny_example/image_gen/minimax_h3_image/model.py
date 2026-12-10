@@ -543,8 +543,8 @@ class MiniMaxH3ImageModel:
             dit_cfg["rope_theta"],
         )
         adaln_selector = build_adaln_selector(cond_tokens, target_tokens, dit_cap)
-        dit_mask = np.full((1, 1, 1, dit_cap), -65504.0, dtype=np.float16)
-        dit_mask[..., :active_dit] = 0
+        dit_mask = np.zeros((1, 1, 1, dit_cap), dtype=np.float16)
+        dit_mask[..., :active_dit] = np.float16(1.0)
         active_arr = np.array([active_dit], dtype=np.int32)
         proj_tile = self.config["execution"]["projection_tile"]
         sigmas = np.asarray(self.config["sampling"]["sigmas"], np.float32)

@@ -8,8 +8,6 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class ErnieImageConfig:
     model_dir: str
-    distilled: bool
-    supports_cfg: bool
     default_steps: int
     default_guidance_scale: float
     context_length: int
@@ -21,11 +19,7 @@ class ErnieImageConfig:
     vae_tile_sizes: tuple[str, ...]
     vae_tile_overlaps: dict[str, int]
     pe_layers: int
-    text_encoder_layers: int
-    transformer_layers: int
-    vae_layers: int
     embeddings: dict[str, str]
-    pe_embeddings: dict[str, str]
     vae_scale_factor: int
     transformer_hidden_size: int
     transformer_in_channels: int
@@ -40,8 +34,6 @@ class ErnieImageConfig:
 MODELS: dict[str, ErnieImageConfig] = {
     "ernie_image_turbo": ErnieImageConfig(
         model_dir="baidu/ERNIE-Image-Turbo",
-        distilled=True,
-        supports_cfg=False,
         default_steps=8,
         default_guidance_scale=1.0,
         context_length=512,
@@ -68,11 +60,7 @@ MODELS: dict[str, ErnieImageConfig] = {
             "512:512": 24,
         },
         pe_layers=26,
-        text_encoder_layers=25,
-        transformer_layers=36,
-        vae_layers=8,
         embeddings={"token_embedding.safetensors": "token_embedding.safetensors"},
-        pe_embeddings={"token_embedding.safetensors": "pe_token_embedding.safetensors"},
         vae_scale_factor=16,
         transformer_hidden_size=4096,
         transformer_in_channels=128,
@@ -86,13 +74,13 @@ MODELS: dict[str, ErnieImageConfig] = {
 }
 
 
-def _parse_size(size: str) -> tuple[int, int]:
+def parse_size(size: str) -> tuple[int, int]:
     width, height = size.split(":")
     return int(width), int(height)
 
 
 def _transformer_token_count(image_size: str) -> int:
-    width, height = _parse_size(image_size)
+    width, height = parse_size(image_size)
     return width * height
 
 
@@ -110,14 +98,9 @@ def max_position_size_for_bucket(cfg: ErnieImageConfig, bucket: str) -> tuple[in
     heights: list[int] = []
     for image_size in cfg.image_sizes:
         if transformer_bucket_for(cfg, image_size) == bucket:
-            width, height = _parse_size(image_size)
+            width, height = parse_size(image_size)
             widths.append(width)
             heights.append(height)
     if not widths:
-        return _parse_size(bucket)
+        return parse_size(bucket)
     return max(widths), max(heights)
-
-
-def vae_latent_size(image_size: str, vae_scale_factor: int = 16) -> tuple[int, int]:
-    width, height = _parse_size(image_size)
-    return width // vae_scale_factor, height // vae_scale_factor

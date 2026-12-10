@@ -42,7 +42,7 @@ def quantization_options(*, int8: bool = False, quant_groups: dict | None = None
     return result
 
 
-def build_component_specs(cfg: SenseNovaExportConfig, *, int8: bool = False) -> list[ComponentSpec]:
+def build_component_specs(cfg: SenseNovaExportConfig) -> list[ComponentSpec]:
     specs = [
         ComponentSpec(name="text_prefill", kind="craft", export_fn=None),
         ComponentSpec(name="text_decode", kind="craft", export_fn=None),
@@ -59,7 +59,7 @@ def build_component_specs(cfg: SenseNovaExportConfig, *, int8: bool = False) -> 
                     export_fn=None,
                     buckets=(BucketSpec(key=dynamic_image_capacity(cfg)),),
                 ),
-                build_pixel_head_spec(cfg, int8=int8),
+                build_pixel_head_spec(cfg),
             ]
         )
     else:
@@ -80,8 +80,6 @@ def build_groups(
     weights = quantization_options(int8=int8, quant_groups=quant_groups)
     target = "image_llm_core" if cfg.use_pixel_head else "denoiser"
     components = ("text_prefill", "text_decode", "image_condition_prefill", target)
-    image_buckets = (dynamic_image_capacity(cfg),)
-    condition_len = cfg.reference_max_pixels // (cfg.patch_size * cfg.merge_size) ** 2
     return [
         CraftBuildGroup(
             name="unified_model",
@@ -89,13 +87,6 @@ def build_groups(
             export_fn=_export_bundle,
             params={
                 "components": components,
-                "text_sequence_length": cfg.text_sequence_length,
-                "condition_sequence_length": condition_len,
-                "cache_capacity": cfg.cache_capacity,
-                "max_image_tokens": cfg.max_image_tokens,
-                "image_buckets": image_buckets,
-                "use_pixel_head": cfg.use_pixel_head,
-                "bits": 8 if int8 else 4,
                 "weight_options": {comp: weights[comp] for comp in components},
             },
             checkpoint_configs=("config.json",),

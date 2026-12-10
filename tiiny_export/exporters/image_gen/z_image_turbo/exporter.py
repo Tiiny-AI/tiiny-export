@@ -1,12 +1,14 @@
+"""Component-pipeline exporter for Z-Image Turbo."""
+
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 from tiiny_export.core.postprocess import copy_tokenizer_files
 from tiiny_export.exporters.common.component_pipeline import BaseComponentPipelineExporter
-from tiiny_export.exporters.common.component_spec import ArtifactRegistry, ComponentSpec
+from tiiny_export.exporters.common.component_spec import ArtifactRegistry, ComponentSpec, CraftBuildGroup
 from tiiny_export.exporters.image_gen.z_image_turbo.config_builder import ZImageTurboConfigBuilder
 from tiiny_export.exporters.image_gen.z_image_turbo.specs import MODELS
 
@@ -29,7 +31,7 @@ class ZImageTurboExporter(BaseComponentPipelineExporter):
         output_dir: str,
         model_dir: str | None = None,
         int8: bool = False,
-        quant_groups: dict | None = None,
+        quant_groups: dict[str, int] | None = None,
     ) -> None:
         self.config = MODELS[model_type]
         self.model_type = model_type
@@ -51,7 +53,7 @@ class ZImageTurboExporter(BaseComponentPipelineExporter):
 
         return build_component_specs(self.config)
 
-    def _build_craft_groups(self):
+    def _build_craft_groups(self) -> list[CraftBuildGroup]:
         from .craft.specs import build_groups
 
         return build_groups(
@@ -87,11 +89,11 @@ class ZImageTurboExporter(BaseComponentPipelineExporter):
             model_name=self.model_name,
         )
 
-    def _pipeline_title(self) -> str:
-        return f"ImageGen: {self.model_type}"
-
     def _build_model_post_steps(self) -> list[Callable[[], None]]:
         return [self._copy_tokenizer]
+
+    def _pipeline_title(self) -> str:
+        return f"ImageGen: {self.model_type}"
 
 
 def create_exporter(model_type: str, **kwargs) -> ZImageTurboExporter:

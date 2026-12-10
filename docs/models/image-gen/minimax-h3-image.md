@@ -6,7 +6,7 @@
 |---|---|---|---|
 | `minimax_h3_image` | `MiniMaxAI/MiniMax-H3-Image-Diffusers` | Transformers `>=5.16.1`; Diffusers rev `f598e6e6a99528858b962c1399c45b59a6c25484` (`MiniMaxH3ImageTransformer2DModel`) | `craft` |
 
-Use the converted Diffusers root containing `transformer/`, `vae/`, `text_encoder/`, `tokenizer/`, `processor/`, `pdd_config.json`, `pdd_fused_heads.safetensors`, and `model_index.json`. Assemble and convert raw weights with:
+Use the converted Diffusers root containing `transformer/`, `vae/`, `text_encoder/`, `tokenizer/`, `processor/`, `pdd_config.json`, `pdd_fused_heads.safetensors`, and `model_index.json` (directories containing `transformer_diffusers/` and `vae_diffusers/` alongside raw `transformer/` and `vae/` are also detected automatically). Assemble and convert raw weights with:
 
 ```bash
 python -m tiiny_export.exporters.image_gen.minimax_h3_image.native.build_diffusers_model \

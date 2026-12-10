@@ -32,7 +32,7 @@ class MOSSImageConfig:
     vae_tile_sizes: tuple[str, ...] = DEFAULT_VAE_TILE_SIZES
     joint_lengths: tuple[int, ...] = DEFAULT_JOINT_LENGTHS
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         parse_size(f"{self.width}:{self.height}")
         if not self.image_sizes:
             raise ValueError("image_sizes must contain at least one resolution")
@@ -77,7 +77,7 @@ def parse_size(size: str) -> tuple[int, int]:
     return width, height
 
 
-MODELS = {
+MODELS: dict[str, MOSSImageConfig] = {
     "moss_image_base": MOSSImageConfig("OpenMOSS-Team/MOSS-Image-Base"),
     "moss_image_sft": MOSSImageConfig("OpenMOSS-Team/MOSS-Image-SFT"),
 }

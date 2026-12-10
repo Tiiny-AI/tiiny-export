@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from functools import cached_property
+from typing import Literal
 
 import tiiny_ir as tir
 
-from tiiny_craft import Tensor, TensorTransform, nn, reshape, transpose
+from tiiny_craft import Tensor, TensorTransform, mul, nn, reshape, sub, transpose
 from tiiny_craft.ir.debug import readable_ir
 from tiiny_craft.weights.registry import BindingRegistry
 
@@ -56,16 +57,23 @@ class GraphBuilder:
         indices=None,
         parameter_rows=None,
         layer_ports=None,
+        native_io: bool = False,
+        codegen_backend: Literal["cpp-v2", "llvm", "binary"] | None = None,
     ) -> tir.Stage:
         if indices is None and parameter_rows is None and repeated:
             indices = range(count)
-        return self.bindings.bind_component(
+        stage = self.bindings.bind_component(
             model,
             prefix=prefix,
             indices=indices,
             parameter_rows=parameter_rows,
             layer_ports=layer_ports,
         )
+        if native_io and codegen_backend is None:
+            codegen_backend = "cpp-v2"
+        if native_io or codegen_backend is not None:
+            return replace(stage, native_io=native_io, codegen_backend=codegen_backend)
+        return stage
 
     def _port_naming(
         self,
@@ -102,6 +110,13 @@ class GraphBuilder:
 
 
 FP16_MASK_FLOOR: float = -65504.0
+
+
+class KeepToAttentionMask(nn.Model):
+    """Convert a ``0.0 / 1.0`` keep mask into an additive ``-65504.0 / 0.0`` attention mask."""
+
+    def forward(self, keep: Tensor) -> Tensor:
+        return mul(sub(keep, 1.0), -FP16_MASK_FLOOR)
 
 
 def interleaved_to_half_rotate_proj(heads: int, head_dim: int, in_dim: int) -> tuple[TensorTransform, ...]:

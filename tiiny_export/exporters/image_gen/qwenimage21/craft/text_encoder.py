@@ -1,6 +1,9 @@
 """Qwen3-VL pre-norm text states, DeepStack injection and fused DiT text projection."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import tiiny_ir as tir
@@ -17,9 +20,9 @@ from tiiny_craft import (
     silu,
     transpose,
 )
+from tiiny_export.exporters.common.craft.graph import GraphBuilder
 
-from .graph import GraphBuilder
-from .transformer import CachePorts, TextProjection
+from .transformer import CachePorts, TextProjection, TransformerConfig
 
 
 @dataclass(frozen=True)
@@ -35,7 +38,7 @@ class TextConfig:
     mrope_section: tuple[int, int, int] = (24, 20, 20)
 
     @classmethod
-    def from_dict(cls, data):
+    def from_dict(cls, data: dict[str, Any]) -> TextConfig:
         data = data.get("text_config", data)
         rope = data.get("rope_parameters", data.get("rope_scaling", {}))
         if not rope.get("mrope_interleaved", True) or data.get("attention_bias", False):
@@ -57,12 +60,13 @@ class RopeTable:
     length: int
     component: str
 
-    def build(self):
+    def build(self) -> np.ndarray:
         half = self.config.head_dim // 2
         inverse = 1.0 / (self.config.rope_theta ** (np.arange(half, dtype=np.float32) / half))
         angles = np.outer(np.arange(self.length, dtype=np.float32), inverse)
         angles = np.concatenate((angles, angles), axis=-1)
-        return np.ascontiguousarray((np.cos(angles) if self.component == "cos" else np.sin(angles)).astype(np.float16))
+        table = np.cos(angles) if self.component == "cos" else np.sin(angles)
+        return np.ascontiguousarray(table.astype(np.float16))
 
 
 @dataclass(frozen=True)
@@ -70,7 +74,7 @@ class MropeMask:
     config: TextConfig
     axis: int
 
-    def build(self):
+    def build(self) -> np.ndarray:
         half = self.config.head_dim // 2
         owners = np.zeros(half, dtype=np.int32)
         owners[1 : min(3 * self.config.mrope_section[1], half) : 3] = 1
@@ -110,32 +114,26 @@ class TextRope(nn.Model):
         time_mask = reshape(self.time_mask.value(), (1, 1, 1, self.head_dim))
         height_mask = reshape(self.height_mask.value(), (1, 1, 1, self.head_dim))
         width_mask = reshape(self.width_mask.value(), (1, 1, 1, self.head_dim))
-        cos, sin = self.cos_table.value(), self.sin_table.value()
-        cos = add(
-            add(
-                mul(reshape(gather(cos, time_ids, dim=0), shape), time_mask),
-                mul(reshape(gather(cos, height_ids, dim=0), shape), height_mask),
-            ),
-            mul(reshape(gather(cos, width_ids, dim=0), shape), width_mask),
-        )
-        sin = add(
-            add(
-                mul(reshape(gather(sin, time_ids, dim=0), shape), time_mask),
-                mul(reshape(gather(sin, height_ids, dim=0), shape), height_mask),
-            ),
-            mul(reshape(gather(sin, width_ids, dim=0), shape), width_mask),
-        )
+        cos_table, sin_table = self.cos_table.value(), self.sin_table.value()
+
+        t_cos = mul(reshape(gather(cos_table, time_ids, dim=0), shape), time_mask)
+        h_cos = mul(reshape(gather(cos_table, height_ids, dim=0), shape), height_mask)
+        w_cos = mul(reshape(gather(cos_table, width_ids, dim=0), shape), width_mask)
+        cos = add(add(t_cos, h_cos), w_cos)
+
+        t_sin = mul(reshape(gather(sin_table, time_ids, dim=0), shape), time_mask)
+        h_sin = mul(reshape(gather(sin_table, height_ids, dim=0), shape), height_mask)
+        w_sin = mul(reshape(gather(sin_table, width_ids, dim=0), shape), width_mask)
+        sin = add(add(t_sin, h_sin), w_sin)
         return cos, sin
 
 
 class TextAttention(nn.Module):
-    def __init__(self, config: TextConfig, *, sequence_length: int, bits: int, qkvp_bits: int) -> None:
+    def __init__(self, config: TextConfig, *, sequence_length: int, bits: int) -> None:
         self.sequence_length = sequence_length
-        self.num_heads, self.num_kv_heads, self.head_dim = (
-            config.num_attention_heads,
-            config.num_key_value_heads,
-            config.head_dim,
-        )
+        self.num_heads = config.num_attention_heads
+        self.num_kv_heads = config.num_key_value_heads
+        self.head_dim = config.head_dim
         self.q_proj = nn.Linear(config.hidden_size, self.num_heads * self.head_dim, bits=bits, bias=False)
         self.k_proj = nn.Linear(config.hidden_size, self.num_kv_heads * self.head_dim, bits=bits, bias=False)
         self.v_proj = nn.Linear(config.hidden_size, self.num_kv_heads * self.head_dim, bits=bits, bias=False)
@@ -148,10 +146,10 @@ class TextAttention(nn.Module):
             num_heads=self.num_heads,
             num_kv_heads=self.num_kv_heads,
             is_causal=True,
-            q_bits=qkvp_bits,
-            k_bits=qkvp_bits,
-            v_bits=qkvp_bits,
-            p_bits=qkvp_bits,
+            q_bits=8,
+            k_bits=8,
+            v_bits=8,
+            p_bits=8,
         )
 
     def forward(
@@ -161,18 +159,21 @@ class TextAttention(nn.Module):
         current: Tensor,
         cos: Tensor,
         sin: Tensor,
-        ports: CachePorts,
+        ports: CachePorts[Tensor],
     ) -> Tensor:
-        sequence, heads, kv_heads, head = self.sequence_length, self.num_heads, self.num_kv_heads, self.head_dim
-        query = transpose(self.q_norm(reshape(self.q_proj(hidden), (1, sequence, heads, head))), (0, 2, 1, 3))
-        key = transpose(self.k_norm(reshape(self.k_proj(hidden), (1, sequence, kv_heads, head))), (0, 2, 1, 3))
-        value = transpose(reshape(self.v_proj(hidden), (1, sequence, kv_heads, head)), (0, 2, 1, 3))
-        key = self.cache(self.rope(key, cos, sin), ports.key, valid_length=valid, current_length=current)
+        seq, heads, kv_heads, head = self.sequence_length, self.num_heads, self.num_kv_heads, self.head_dim
+        q_normed = self.q_norm(reshape(self.q_proj(hidden), (1, seq, heads, head)))
+        k_normed = self.k_norm(reshape(self.k_proj(hidden), (1, seq, kv_heads, head)))
+        query = self.rope(transpose(q_normed, (0, 2, 1, 3)), cos, sin)
+        key = self.rope(transpose(k_normed, (0, 2, 1, 3)), cos, sin)
+        value = transpose(reshape(self.v_proj(hidden), (1, seq, kv_heads, head)), (0, 2, 1, 3))
+
+        key = self.cache(key, ports.key, valid_length=valid, current_length=current)
         value = self.cache(value, ports.value, valid_length=valid, current_length=current)
-        result = self.attention(
-            self.rope(query, cos, sin), key, value, past_seq_length=valid, current_input_length=current
-        )
-        return self.o_proj(reshape(transpose(result, (0, 2, 1, 3)), (1, sequence, heads * head)))
+
+        attended = self.attention(query, key, value, past_seq_length=valid, current_input_length=current)
+        context = reshape(transpose(attended, (0, 2, 1, 3)), (1, seq, heads * head))
+        return self.o_proj(context)
 
 
 class TextMLP(nn.Module):
@@ -182,17 +183,15 @@ class TextMLP(nn.Module):
         self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bits=bits, bias=False)
 
     def forward(self, hidden: Tensor) -> Tensor:
-        return self.down_proj(mul(silu(self.gate_proj(hidden)), self.up_proj(hidden)))
+        gated = silu(self.gate_proj(hidden))
+        up = self.up_proj(hidden)
+        return self.down_proj(mul(gated, up))
 
 
 class TextDecoderLayer(nn.Model):
-    def __init__(
-        self, config: TextConfig, *, sequence_length: int, attention_bits: int, ffn_bits: int, qkvp_bits: int
-    ) -> None:
+    def __init__(self, config: TextConfig, *, sequence_length: int, attention_bits: int, ffn_bits: int) -> None:
         self.input_layernorm = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.self_attn = TextAttention(
-            config, sequence_length=sequence_length, bits=attention_bits, qkvp_bits=qkvp_bits
-        )
+        self.self_attn = TextAttention(config, sequence_length=sequence_length, bits=attention_bits)
         self.post_attention_layernorm = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.mlp = TextMLP(config, bits=ffn_bits)
 
@@ -203,10 +202,12 @@ class TextDecoderLayer(nn.Model):
         current: Tensor,
         cos: Tensor,
         sin: Tensor,
-        ports: CachePorts,
+        ports: CachePorts[Tensor],
     ) -> Tensor:
-        hidden = add(hidden, self.self_attn(self.input_layernorm(hidden), valid, current, cos, sin, ports))
-        return add(hidden, self.mlp(self.post_attention_layernorm(hidden)))
+        attended = self.self_attn(self.input_layernorm(hidden), valid, current, cos, sin, ports)
+        hidden = add(hidden, attended)
+        mlp_out = self.mlp(self.post_attention_layernorm(hidden))
+        return add(hidden, mlp_out)
 
 
 class TextDeepStack(nn.Model):
@@ -214,22 +215,35 @@ class TextDeepStack(nn.Model):
         return add(hidden, visual)
 
 
-def build_text_encoder(
-    config, transformer, *, length=512, cache_capacity=8192, bits=8, attention_bits=None, ffn_bits=None
-):
-    if length < 64 or length % 64 or cache_capacity < length or cache_capacity % 64:
-        raise ValueError("text chunk and cache must be 64-aligned")
-    builder = GraphBuilder(bits)
+def compose_text_encoder(
+    builder: GraphBuilder,
+    graph: tir.GraphBuilder,
+    config: TextConfig,
+    transformer: TransformerConfig,
+    *,
+    input_embeds: tir.TensorHandle,
+    time_position_ids: tir.TensorHandle,
+    height_position_ids: tir.TensorHandle,
+    width_position_ids: tir.TensorHandle,
+    deepstack_visual_embeds: tuple[tir.TensorHandle, tir.TensorHandle, tir.TensorHandle],
+    past_seq_length: tir.TensorHandle,
+    current_input_length: tir.TensorHandle,
+    length: int,
+    cache_capacity: int,
+    bits: int,
+    attention_bits: int | None,
+    ffn_bits: int | None,
+) -> tir.TensorHandle:
+    """Register Qwen3-VL text stages, DeepStack prefix taps, and fused DiT projection."""
     rope = builder.stage(TextRope(config, context_length=cache_capacity, sequence_length=length))
     cache = tir.TensorSpec((1, config.num_key_value_heads, cache_capacity, config.head_dim))
 
-    def _make_layer():
+    def _make_layer() -> TextDecoderLayer:
         return TextDecoderLayer(
             config,
             sequence_length=length,
             attention_bits=bits if attention_bits is None else attention_bits,
             ffn_bits=bits if ffn_bits is None else ffn_bits,
-            qkvp_bits=8,
         )
 
     prefix_count = min(3, config.num_hidden_layers)
@@ -255,36 +269,28 @@ def build_text_encoder(
     )
     deepstack = builder.stage(TextDeepStack())
     projection = builder.stage(TextProjection(transformer, bits), "transformer.txt_in")
-    hidden = tir.TensorSpec((1, length, config.hidden_size))
-    position = tir.TensorSpec((length,), "int32")
-    scalar = tir.TensorSpec((1,), "int32")
 
-    inputs = {
-        "input_embeds": hidden,
-        "time_position_ids": position,
-        "height_position_ids": position,
-        "width_position_ids": position,
-        "deepstack_visual_embed_0": hidden,
-        "deepstack_visual_embed_1": hidden,
-        "deepstack_visual_embed_2": hidden,
-        "past_seq_length": scalar,
-        "current_input_length": scalar,
-    }
-    graph = tir.GraphBuilder(inputs)
-    h, t_ids, h_ids, w_ids, ds0, ds1, ds2, past_seq_length, current_input_length = graph.inputs
-    cos, sin = graph.call(rope, t_ids, h_ids, w_ids, outputs=2)
-    visual = (ds0, ds1, ds2)
+    cos, sin = graph.call(rope, time_position_ids, height_position_ids, width_position_ids, outputs=2)
+    hidden_state = input_embeds
     for index, layer in enumerate(prefix_layers):
-        h = graph.call(layer, h, past_seq_length, current_input_length, cos, sin, outputs=1)
-        h = graph.call(deepstack, h, visual[index], outputs=1)
+        hidden_state = graph.call(
+            layer, hidden_state, past_seq_length, current_input_length, cos, sin, outputs=1
+        )
+        hidden_state = graph.call(deepstack, hidden_state, deepstack_visual_embeds[index], outputs=1)
     if tail_layer is not None:
         if tail_count > 1:
             with graph.loop(tail_count):
-                h = graph.call(tail_layer, h, past_seq_length, current_input_length, cos, sin, outputs=(h,))
+                hidden_state = graph.call(
+                    tail_layer,
+                    hidden_state,
+                    past_seq_length,
+                    current_input_length,
+                    cos,
+                    sin,
+                    outputs=(hidden_state,),
+                )
         else:
-            h = graph.call(tail_layer, h, past_seq_length, current_input_length, cos, sin, outputs=1)
-    forward = graph.build({"projected_encoder_hidden_states": graph.call(projection, h, outputs=1)})
-    output = tir.TensorSpec((1, length, transformer.hidden_size))
-    return builder.finish(
-        f"text_encoder_{length}", "text_encoder", forward, inputs, {"projected_encoder_hidden_states": output}
-    )
+            hidden_state = graph.call(
+                tail_layer, hidden_state, past_seq_length, current_input_length, cos, sin, outputs=1
+            )
+    return graph.call(projection, hidden_state, outputs=1)

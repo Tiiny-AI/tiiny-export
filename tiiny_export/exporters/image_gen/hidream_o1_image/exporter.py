@@ -1,12 +1,15 @@
+"""Component-pipeline exporter for HiDream-O1-Image Dev."""
+
 from __future__ import annotations
 
 import os
 import shutil
-from typing import Callable
+from collections.abc import Callable
+from typing import Any
 
 from tiiny_export.core.postprocess import copy_tokenizer_files
 from tiiny_export.exporters.common.component_pipeline import BaseComponentPipelineExporter
-from tiiny_export.exporters.common.component_spec import ArtifactRegistry, ComponentSpec
+from tiiny_export.exporters.common.component_spec import ArtifactRegistry, ComponentSpec, CraftBuildGroup
 from tiiny_export.exporters.image_gen.hidream_o1_image.config_builder import HiDreamO1ConfigBuilder
 from tiiny_export.exporters.image_gen.hidream_o1_image.specs import MODELS
 
@@ -25,7 +28,7 @@ class HiDreamO1ImageExporter(BaseComponentPipelineExporter):
         model_dir: str | None = None,
         int8: bool = False,
         quant_groups: dict | None = None,
-        **_kwargs,
+        **_kwargs: Any,
     ) -> None:
         self.config = MODELS[model_type]
         self.model_type = model_type
@@ -48,7 +51,7 @@ class HiDreamO1ImageExporter(BaseComponentPipelineExporter):
 
         return build_craft_specs(self.config)
 
-    def _build_craft_groups(self):
+    def _build_craft_groups(self) -> list[CraftBuildGroup]:
         from tiiny_export.exporters.image_gen.hidream_o1_image.craft.specs import build_groups
 
         return build_groups(self.config, int8=self.int8, quant_groups=self.quant_groups)

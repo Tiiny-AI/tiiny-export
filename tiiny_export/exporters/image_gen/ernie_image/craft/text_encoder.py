@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
-import tiiny_ir as tir
 import torch
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
 
@@ -14,13 +13,11 @@ from tiiny_craft import (
     DerivedConstant,
     DynamicSlice,
     FlashAttention,
-    ProgramDefinition,
     QuantizationPolicy,
     Tensor,
     WeightQuantization,
     add,
     component,
-    define,
     mul,
     nn,
     program,
@@ -28,10 +25,10 @@ from tiiny_craft import (
     silu,
     transpose,
 )
-from tiiny_export.exporters.common.craft import CachePorts, SharedPorts, kv_cache_ports, shared_length_ports
+from tiiny_export.exporters.common.craft import CachePorts, SharedPorts
 
 
-def _normalized_rope_scaling(text_cfg: dict) -> dict | None:
+def _normalized_rope_scaling(text_cfg: dict[str, Any]) -> dict[str, Any] | None:
     scaling = text_cfg.get("rope_parameters") or text_cfg.get("rope_scaling")
     if not isinstance(scaling, dict):
         return None
@@ -58,7 +55,7 @@ class TextConfig:
     checkpoint_namespace: str = "language_model."
 
     @classmethod
-    def from_dict(cls, config: dict) -> TextConfig:
+    def from_dict(cls, config: dict[str, Any]) -> TextConfig:
         namespace = "language_model." if "text_config" in config or config.get("model_type") == "mistral3" else ""
         text = config.get("text_config", config)
         if text.get("hidden_act", "silu") != "silu" or text.get("attention_bias", False):
@@ -105,7 +102,7 @@ class _RopeConfig:
         self.partial_rotary_factor = 1.0
         self.rope_parameters = dict(config.rope_scaling)
 
-    def standardize_rope_params(self) -> dict:
+    def standardize_rope_params(self) -> dict[str, Any]:
         params = self.rope_parameters
         params.setdefault("rope_type", params.get("type", "default"))
         params.setdefault("rope_theta", self.rope_theta)
@@ -164,6 +161,7 @@ class ErnieTextAttention(nn.Module):
         self.k_proj = nn.Linear(config.hidden_size, self.kv_heads * self.head_dim, precision=policy, bias=False)
         self.v_proj = nn.Linear(config.hidden_size, self.kv_heads * self.head_dim, precision=policy, bias=False)
         self.o_proj = nn.Linear(self.heads * self.head_dim, config.hidden_size, precision=policy, bias=False)
+        self.rope_slice = DynamicSlice(sequence_length, 0)
         self.rope = nn.RoPE()
         self.cache = nn.KVCache(axis=2, need_align=True, write_back=True)
         self.attention = FlashAttention(
@@ -181,8 +179,8 @@ class ErnieTextAttention(nn.Module):
         query = transpose(reshape(self.q_proj(hidden), (1, seq, self.heads, self.head_dim)), (0, 2, 1, 3))
         key = transpose(reshape(self.k_proj(hidden), (1, seq, self.kv_heads, self.head_dim)), (0, 2, 1, 3))
         value = transpose(reshape(self.v_proj(hidden), (1, seq, self.kv_heads, self.head_dim)), (0, 2, 1, 3))
-        cos = reshape(DynamicSlice(seq, 0)(self.cos_table.value(), shared.valid), (1, 1, seq, self.head_dim))
-        sin = reshape(DynamicSlice(seq, 0)(self.sin_table.value(), shared.valid), (1, 1, seq, self.head_dim))
+        cos = reshape(self.rope_slice(self.cos_table.value(), shared.valid), (1, 1, seq, self.head_dim))
+        sin = reshape(self.rope_slice(self.sin_table.value(), shared.valid), (1, 1, seq, self.head_dim))
         query = self.rope(query, cos, sin)
         key = self.rope(key, cos, sin)
         key = self.cache(key, ports.key, valid_length=shared.valid, current_length=shared.current)
@@ -200,7 +198,9 @@ class ErnieTextMLP(nn.Module):
         self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, precision=policy, bias=False)
 
     def forward(self, hidden: Tensor) -> Tensor:
-        return self.down_proj(mul(silu(self.gate_proj(hidden)), self.up_proj(hidden)))
+        gated = silu(self.gate_proj(hidden))
+        projected = self.up_proj(hidden)
+        return self.down_proj(mul(gated, projected))
 
 
 class ErnieTextLayer(nn.Model):
@@ -274,29 +274,3 @@ class ErnieTextModel(nn.Module):
         for layer, cache in zip(self.layers, caches, strict=True):
             hidden = layer(hidden, cache, shared)
         return hidden
-
-
-def build_text_encoder(
-    config: TextConfig,
-    *,
-    context_length: int = 512,
-    input_sequence_length: int = 256,
-    bits: int = 8,
-    attention_bits: int | None = None,
-    ffn_bits: int | None = None,
-) -> ProgramDefinition:
-    if context_length < 64 or context_length % 64:
-        raise ValueError("context_length must be a positive multiple of 64")
-    if input_sequence_length < 1 or input_sequence_length > context_length:
-        raise ValueError("input_sequence_length must be in [1, context_length]")
-    model = ErnieTextModel(
-        config,
-        sequence_length=input_sequence_length,
-        context_length=context_length,
-        attention_bits=bits if attention_bits is None else attention_bits,
-        ffn_bits=bits if ffn_bits is None else ffn_bits,
-    )
-    hidden_spec = tir.TensorSpec((1, input_sequence_length, config.hidden_size))
-    cache_shape = (1, config.num_key_value_heads, context_length, config.head_dim)
-    layer_ports = tuple(kv_cache_ports(cache_shape, cache_hmfp=False) for _ in model.layers)
-    return define(model, hidden_spec, layer_ports, shared_length_ports())

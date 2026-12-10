@@ -6,7 +6,7 @@ from tiiny_export.core.quantization import resolve_weight_groups
 from tiiny_export.exporters.common.component_spec import BucketSpec, ComponentSpec, CraftBuildGroup
 from tiiny_export.exporters.common.craft.dynamic import make_craft_bundle_exporter
 
-from ..specs import Flux3Config, capacity_config, parse_size
+from ..specs import Flux3Config, capacity_config
 
 
 TRANSFORMER_COMPONENTS = (
@@ -119,28 +119,14 @@ def build_component_specs(cfg: Flux3Config) -> list[ComponentSpec]:
 
 
 def build_groups(cfg: Flux3Config, *, int8: bool = False, quant_groups: dict | None = None) -> list[CraftBuildGroup]:
-    cfg = capacity_config(cfg)
+    del cfg
     weights = quantization_options(int8=int8, quant_groups=quant_groups)
-    decoder_tiles = tuple((parse_size(size)[1], parse_size(size)[0]) for size in cfg.decoder_sizes)
-    encoder_tiles = tuple((parse_size(size)[1], parse_size(size)[0]) for size in cfg.encoder_sizes)
-    common_params = dict(
-        text_tokens=cfg.text_tokens,
-        residual_scale=cfg.residual_scale,
-        image_stream_tokens=cfg.image_stream_tokens,
-        reference_stream_tokens=cfg.reference_stream_tokens,
-        text_stream_tokens=cfg.text_stream_tokens,
-        joint_tokens=cfg.joint_tokens,
-        output_tokens=cfg.output_tokens,
-        vae_decoder_tile_sizes=decoder_tiles,
-        vae_encoder_tile_sizes=encoder_tiles,
-    )
     return [
         CraftBuildGroup(
             name="text_encoder",
             components=("text_encoder",),
             export_fn=_export_bundle,
             params={
-                **common_params,
                 "components": ("text_encoder",),
                 "weight_options": {"text_encoder": weights["text_encoder"]},
             },
@@ -151,7 +137,6 @@ def build_groups(cfg: Flux3Config, *, int8: bool = False, quant_groups: dict | N
             components=TRANSFORMER_COMPONENTS,
             export_fn=_export_bundle,
             params={
-                **common_params,
                 "components": TRANSFORMER_COMPONENTS,
                 "weight_options": {comp: weights[comp] for comp in TRANSFORMER_COMPONENTS},
             },
@@ -162,7 +147,6 @@ def build_groups(cfg: Flux3Config, *, int8: bool = False, quant_groups: dict | N
             components=("vae_decoder",),
             export_fn=_export_bundle,
             params={
-                **common_params,
                 "components": ("vae_decoder",),
                 "weight_options": {"vae_decoder": weights["vae_decoder"]},
             },
@@ -173,7 +157,6 @@ def build_groups(cfg: Flux3Config, *, int8: bool = False, quant_groups: dict | N
             components=("vae_encoder",),
             export_fn=_export_bundle,
             params={
-                **common_params,
                 "components": ("vae_encoder",),
                 "weight_options": {"vae_encoder": weights["vae_encoder"]},
             },

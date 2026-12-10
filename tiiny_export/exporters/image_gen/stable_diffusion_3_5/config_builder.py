@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Any
 
 from tiiny_export.exporters.common.component_spec import ArtifactRegistry
-from tiiny_export.exporters.common.craft.dynamic import ceil_multiple, dynamic_component_keys
+from tiiny_export.exporters.common.craft.dynamic import (
+    ceil_multiple,
+    dynamic_component_keys,
+    relpath_or_same,
+    required_hmm,
+)
 from tiiny_export.exporters.image_gen.stable_diffusion_3_5.specs import (
     MODELS,
     SD35Config,
     parse_size,
-    transformer_token_count,
 )
 
 
@@ -23,57 +26,38 @@ class SD35ConfigBuilder:
         self._output_dir = output_dir
 
     def _config_path(self, path: str) -> str:
-        if self._output_dir and path and os.path.isabs(path):
-            return os.path.relpath(path, self._output_dir)
-        return path
+        return relpath_or_same(path, self._output_dir)
+
+    def _required_hmm(self, registry: ArtifactRegistry, component: str, key: Any) -> str:
+        return required_hmm(registry, component, key, self._output_dir)
 
     def build(self, *, artifact_registry: ArtifactRegistry, model_name: str) -> dict[str, Any]:
-        clip_l_hmm = artifact_registry.get_hmm("clip_l", "__default__")
-        clip_g_hmm = artifact_registry.get_hmm("clip_g", "__default__")
-        t5_hmm = artifact_registry.get_hmm("t5", "__default__")
-        missing = [
-            component
-            for component, path in (("clip_l", clip_l_hmm), ("clip_g", clip_g_hmm), ("t5", t5_hmm))
-            if not path
-        ]
-        if missing:
-            raise RuntimeError(f"Missing required HMM artifact(s): {', '.join(missing)}")
+        clip_l_hmm = self._required_hmm(artifact_registry, "clip_l", "__default__")
+        clip_g_hmm = self._required_hmm(artifact_registry, "clip_g", "__default__")
+        t5_hmm = self._required_hmm(artifact_registry, "t5", "__default__")
         transformer_hmm = artifact_registry.get_hmm_map("transformer")
-        vae_hmm = artifact_registry.get_hmm_map("vae")
         dyn_keys = dynamic_component_keys(artifact_registry, "transformer", Path(self._output_dir or "."))
+        if dyn_keys is None:
+            raise RuntimeError("Component 'transformer' must expose dynamic 'active_tokens' port")
 
-        transformer_buckets = []
-        if dyn_keys is not None:
-            text_len = self._cfg.clip_sequence_length + self._cfg.t5_sequence_length
-            padded_text_len = ceil_multiple(text_len, 256)
-            for key in dyn_keys:
-                cap = int(str(key).removeprefix("dynamic_"))
-                transformer_buckets.append(
-                    {
-                        "tokens": cap,
-                        "text_sequence_length": text_len,
-                        "padded_text_sequence_length": padded_text_len,
-                        "total_tokens": padded_text_len + cap,
-                        "hmm_path": self._config_path(transformer_hmm[key]),
-                        "dynamic_tokens": True,
-                        "active_tokens_input": "active_tokens",
-                        "active_image_tokens_input": "active_image_tokens",
-                        "token_order": ["text", "image"],
-                    }
-                )
-            max_transformer_tokens = max(int(str(key).removeprefix("dynamic_")) for key in dyn_keys)
-        else:
-            for image_size in self._cfg.transformer_input_sizes:
-                width, height = parse_size(image_size)
-                transformer_buckets.append(
-                    {
-                        "width": width,
-                        "height": height,
-                        "tokens": transformer_token_count(image_size),
-                        "hmm_path": self._config_path(transformer_hmm[image_size]),
-                    }
-                )
-            max_transformer_tokens = max(transformer_token_count(size) for size in self._cfg.transformer_input_sizes)
+        text_len = self._cfg.clip_sequence_length + self._cfg.t5_sequence_length
+        padded_text_len = ceil_multiple(text_len, 256)
+        transformer_buckets = [
+            {
+                "tokens": cap,
+                "text_sequence_length": text_len,
+                "padded_text_sequence_length": padded_text_len,
+                "total_tokens": padded_text_len + cap,
+                "hmm_path": self._config_path(transformer_hmm[key]),
+                "dynamic_tokens": True,
+                "active_tokens_input": "active_tokens",
+                "active_image_tokens_input": "active_image_tokens",
+                "token_order": ["text", "image"],
+            }
+            for key in dyn_keys
+            for cap in (int(str(key).removeprefix("dynamic_")),)
+        ]
+        max_transformer_tokens = max(int(str(key).removeprefix("dynamic_")) for key in dyn_keys)
 
         vae_tiles = []
         for tile_size in self._cfg.vae_tile_sizes:
@@ -83,7 +67,7 @@ class SD35ConfigBuilder:
                     "width": width,
                     "height": height,
                     "latent_overlap": self._cfg.vae_tile_overlaps[tile_size],
-                    "hmm_path": self._config_path(vae_hmm[tile_size]),
+                    "hmm_path": self._required_hmm(artifact_registry, "vae", tile_size),
                 }
             )
 
@@ -105,22 +89,22 @@ class SD35ConfigBuilder:
             },
             "text_encoders": {
                 "clip_l": {
-                    "hmm_path": self._config_path(clip_l_hmm),
-                    "token_embedding_path": "clip_l_token_embedding.safetensors",
+                    "hmm_path": clip_l_hmm,
+                    "token_embedding_path": self._cfg.embeddings["clip_l"][1],
                     "sequence_length": self._cfg.clip_sequence_length,
                     "hidden_size": self._cfg.clip_l_hidden_size,
                     "projection_dim": self._cfg.clip_l_projection_dim,
                 },
                 "clip_g": {
-                    "hmm_path": self._config_path(clip_g_hmm),
-                    "token_embedding_path": "clip_g_token_embedding.safetensors",
+                    "hmm_path": clip_g_hmm,
+                    "token_embedding_path": self._cfg.embeddings["clip_g"][1],
                     "sequence_length": self._cfg.clip_sequence_length,
                     "hidden_size": self._cfg.clip_g_hidden_size,
                     "projection_dim": self._cfg.clip_g_projection_dim,
                 },
                 "t5": {
-                    "hmm_path": self._config_path(t5_hmm),
-                    "token_embedding_path": "t5_token_embedding.safetensors",
+                    "hmm_path": t5_hmm,
+                    "token_embedding_path": self._cfg.embeddings["t5"][1],
                     "sequence_length": self._cfg.t5_sequence_length,
                     "hidden_size": self._cfg.t5_hidden_size,
                 },
@@ -134,7 +118,7 @@ class SD35ConfigBuilder:
                 "out_channels": self._cfg.transformer_out_channels,
                 "patch_size": self._cfg.transformer_patch_size,
                 "caption_projection_dim": self._cfg.transformer_caption_projection_dim,
-                "position_embedding_path": "transformer_position_embedding.safetensors",
+                "position_embedding_path": self._cfg.embeddings["transformer"][1],
                 "position_embedding_max_size": self._cfg.transformer_position_embedding_max_size,
             },
             "timestep_embedding": {"embedding_dim": 256, "cosine_first": True, "frequency_shift": 0},

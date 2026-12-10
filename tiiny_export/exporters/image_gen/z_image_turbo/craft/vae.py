@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import tiiny_ir as tir
 
@@ -23,7 +24,7 @@ from tiiny_craft import (
     softmax,
     transpose,
 )
-from tiiny_export.exporters.common.craft.graph import ComponentGraph, GraphBuilder
+from tiiny_export.exporters.common.craft.graph import GraphBuilder
 
 
 @dataclass(frozen=True)
@@ -35,7 +36,7 @@ class VAEConfig:
     norm_num_groups: int = 32
 
     @classmethod
-    def from_dict(cls, config: dict) -> VAEConfig:
+    def from_dict(cls, config: dict[str, Any]) -> VAEConfig:
         if config.get("act_fn", "silu") != "silu" or not config.get("mid_block_add_attention", True):
             raise ValueError("Turbo VAE requires SiLU and mid-block attention")
         if config.get("use_post_quant_conv", False):
@@ -48,7 +49,7 @@ class VAEConfig:
             raise ValueError("only UpDecoderBlock2D is supported")
         return cls(**values)
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if not self.block_out_channels or min(self.block_out_channels) <= 0 or self.layers_per_block < 1:
             raise ValueError("VAE channels and residual layer counts must be positive")
         if self.norm_num_groups < 1 or any(size % self.norm_num_groups for size in self.block_out_channels):
@@ -60,7 +61,7 @@ class VAEConfig:
 
 
 class DecoderResnet(nn.Module):
-    def __init__(self, inputs: int, outputs: int, groups: int, bits: int):
+    def __init__(self, inputs: int, outputs: int, groups: int, bits: int) -> None:
         self.norm1 = nn.GroupNorm(groups, inputs, eps=1e-6)
         precision = QuantizationPolicy(weights=WeightQuantization(bits=bits))
         self.conv1 = nn.Conv2d(inputs, outputs, 3, padding=1, precision=precision)
@@ -75,13 +76,16 @@ class DecoderResnet(nn.Module):
 
 
 class DecoderAttention(nn.Module):
-    def __init__(self, channels: int, groups: int, bits: int):
+    def __init__(self, channels: int, groups: int, bits: int) -> None:
         self.channels = channels
         self.group_norm = nn.GroupNorm(groups, channels, eps=1e-6)
         self.to_q = nn.Linear(channels, channels, bits=bits)
         self.to_k = nn.Linear(channels, channels, bits=bits)
         self.to_v = nn.Linear(channels, channels, bits=bits)
         self.to_out = nn.Linear(channels, channels, bits=bits)
+        self._configure_bindings()
+
+    def _configure_bindings(self) -> None:
         self.set_checkpoint_bindings(
             {"to_out.weight": CheckpointBinding("to_out.0.weight"), "to_out.bias": CheckpointBinding("to_out.0.bias")}
         )
@@ -102,36 +106,50 @@ class DecoderAttention(nn.Module):
 
 
 class VAEDecoder(nn.Model):
-    def __init__(self, config: VAEConfig, bits: int):
+    def __init__(self, config: VAEConfig, tile_size: tuple[int, int], bits: int) -> None:
         channels = config.block_out_channels[-1]
+        scale = 2 ** (len(config.block_out_channels) - 1)
+        spatial_h = tile_size[0] // scale
+        spatial_w = tile_size[1] // scale
         precision = QuantizationPolicy(weights=WeightQuantization(bits=bits))
         self.conv_in = nn.Conv2d(config.latent_channels, channels, 3, padding=1, precision=precision)
         self.mid_resnet0 = DecoderResnet(channels, channels, config.norm_num_groups, bits)
         self.mid_attention = DecoderAttention(channels, config.norm_num_groups, bits)
         self.mid_resnet1 = DecoderResnet(channels, channels, config.norm_num_groups, bits)
-        prefixes = {
+        prefixes: dict[str, str] = {
             "mid_resnet0": "mid_block.resnets.0",
             "mid_attention": "mid_block.attentions.0",
             "mid_resnet1": "mid_block.resnets.1",
         }
-        self.up_names = []
+        up_stages: list[tuple[tuple[DecoderResnet, ...], Resize2d | None, nn.Conv2d | None]] = []
         for block, outputs in enumerate(reversed(config.block_out_channels)):
-            names = []
+            resnets: list[DecoderResnet] = []
             for layer in range(config.layers_per_block + 1):
                 name = f"up_{block}_res_{layer}"
-                setattr(self, name, DecoderResnet(channels, outputs, config.norm_num_groups, bits))
+                resnet = DecoderResnet(channels, outputs, config.norm_num_groups, bits)
+                setattr(self, name, resnet)
                 prefixes[name] = f"up_blocks.{block}.resnets.{layer}"
-                names.append(name)
+                resnets.append(resnet)
                 channels = outputs
-            upsample = None
+            resize: Resize2d | None = None
+            upsample_conv: nn.Conv2d | None = None
             if block < len(config.block_out_channels) - 1:
-                upsample = f"up_{block}_conv"
-                setattr(self, upsample, nn.Conv2d(channels, channels, 3, padding=1, precision=precision))
-                prefixes[upsample] = f"up_blocks.{block}.upsamplers.0.conv"
-            self.up_names.append((tuple(names), upsample))
+                spatial_h *= 2
+                spatial_w *= 2
+                resize = Resize2d(size=(spatial_h, spatial_w), mode="nearest")
+                upsample_name = f"up_{block}_conv"
+                upsample_conv = nn.Conv2d(channels, channels, 3, padding=1, precision=precision)
+                setattr(self, upsample_name, upsample_conv)
+                prefixes[upsample_name] = f"up_blocks.{block}.upsamplers.0.conv"
+            up_stages.append((tuple(resnets), resize, upsample_conv))
+        # Underscore prefix excludes container tuple from Module.named_parameters().
+        self._up_stages = tuple(up_stages)
         self.conv_norm_out = nn.GroupNorm(config.norm_num_groups, channels, eps=1e-6)
         self.conv_out = nn.Conv2d(channels, config.out_channels, 3, padding=1, precision=precision)
-        bindings = {}
+        self._configure_bindings(prefixes)
+
+    def _configure_bindings(self, prefixes: dict[str, str]) -> None:
+        bindings: dict[str, CheckpointBinding] = {}
         attention_outputs = {"to_out.weight": "to_out.0.weight", "to_out.bias": "to_out.0.bias"}
         for name, prefix in prefixes.items():
             for parameter in getattr(self, name).named_parameters():
@@ -144,32 +162,23 @@ class VAEDecoder(nn.Model):
     def forward(self, latent_sample: Tensor) -> Tensor:
         hidden = self.mid_resnet0(self.conv_in(latent_sample))
         hidden = self.mid_resnet1(self.mid_attention(hidden))
-        for names, upsample in self.up_names:
-            for name in names:
-                hidden = getattr(self, name)(hidden)
-            if upsample is not None:
-                height, width = shape(hidden)[-2:]
-                hidden = getattr(self, upsample)(Resize2d(size=(height * 2, width * 2), mode="nearest")(hidden))
+        for resnets, resize, upsample_conv in self._up_stages:
+            for resnet in resnets:
+                hidden = resnet(hidden)
+            if resize is not None and upsample_conv is not None:
+                hidden = upsample_conv(resize(hidden))
         return self.conv_out(silu(self.conv_norm_out(hidden)))
 
 
-def build_vae(config: VAEConfig, *, tile_size: tuple[int, int] = (512, 512), bits: int = 8) -> ComponentGraph:
-    height, width = tile_size
-    scale = 2 ** (len(config.block_out_channels) - 1)
-    if min(height, width) <= 0 or height % (2 * scale) or width % (2 * scale):
-        raise ValueError("VAE tile dimensions must be positive multiples of twice the decoder scale")
-    builder = GraphBuilder(bits)
-    decoder = builder.stage(VAEDecoder(config, bits), "decoder")
-    latent = tir.TensorSpec((1, config.latent_channels, height // scale, width // scale))
-    inputs = {"latent_sample": latent}
-    graph = tir.GraphBuilder(inputs)
-    (latent_sample,) = graph.inputs
-    program = graph.build({"sample": graph.call(decoder, latent_sample, outputs=1)})
-
-    return builder.finish(
-        f"vae_{height}x{width}",
-        "vae",
-        program,
-        inputs,
-        {"sample": tir.TensorSpec((1, config.out_channels, height, width))},
-    )
+def compose_vae(
+    builder: GraphBuilder,
+    graph: tir.GraphBuilder,
+    config: VAEConfig,
+    *,
+    latent_sample: tir.TensorHandle,
+    tile_size: tuple[int, int],
+    bits: int,
+) -> tir.TensorHandle:
+    """Register and wire the single-tile VAE decoder stage."""
+    decoder = builder.stage(VAEDecoder(config, tile_size, bits), "decoder")
+    return graph.call(decoder, latent_sample, outputs=1)

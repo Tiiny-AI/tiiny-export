@@ -65,22 +65,14 @@ def build_groups(
     cfg: FluxConfig, *, int8: bool = False, quant_groups: dict | None = None
 ) -> list[CraftBuildGroup]:
     weights = quantization_options(int8=int8, quant_groups=quant_groups)
-    rope_max_h, rope_max_w = max_latent_extent(cfg)
-    params = dict(
-        context_length=cfg.context_length,
-        token_buckets=(dynamic_image_capacity(cfg),),
-        rope_extent=(rope_max_h, rope_max_w),
-        vae_decoder_tile_sizes=tuple((parse_size(s)[1], parse_size(s)[0]) for s in cfg.vae_decoder_tile_sizes),
-        vae_encoder_tile_sizes=tuple((parse_size(s)[1], parse_size(s)[0]) for s in cfg.vae_encoder_tile_sizes),
-    )
     return [
         CraftBuildGroup(
             name="text_encoder",
             components=("text_encoder",),
             export_fn=_export_bundle,
             params={
-                **params,
                 "components": ("text_encoder",),
+                "context_length": cfg.context_length,
                 "weight_options": {"text_encoder": weights["text_encoder"]},
             },
             checkpoint_configs=("text_encoder/config.json",),
@@ -90,8 +82,10 @@ def build_groups(
             components=("transformer",),
             export_fn=_export_bundle,
             params={
-                **params,
                 "components": ("transformer",),
+                "context_length": cfg.context_length,
+                "token_buckets": (dynamic_image_capacity(cfg),),
+                "rope_extent": max_latent_extent(cfg),
                 "weight_options": {"transformer": weights["transformer"]},
             },
             checkpoint_configs=("transformer/config.json",),
@@ -101,8 +95,10 @@ def build_groups(
             components=("vae",),
             export_fn=_export_bundle,
             params={
-                **params,
                 "components": ("vae",),
+                "vae_decoder_tile_sizes": tuple(
+                    (parse_size(s)[1], parse_size(s)[0]) for s in cfg.vae_decoder_tile_sizes
+                ),
                 "weight_options": {"vae": weights["vae"]},
             },
             checkpoint_configs=("vae/config.json",),
@@ -112,8 +108,10 @@ def build_groups(
             components=("vae_encoder",),
             export_fn=_export_bundle,
             params={
-                **params,
                 "components": ("vae_encoder",),
+                "vae_encoder_tile_sizes": tuple(
+                    (parse_size(s)[1], parse_size(s)[0]) for s in cfg.vae_encoder_tile_sizes
+                ),
                 "weight_options": {"vae_encoder": weights["vae_encoder"]},
             },
             checkpoint_configs=("vae/config.json",),
