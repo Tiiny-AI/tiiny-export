@@ -15,7 +15,6 @@ from tiiny_craft import (
     QuantizationPolicy,
     RMSNorm,
     RoPE,
-    Slice,
     Tensor,
     TensorTransform,
     WeightQuantization,
@@ -27,9 +26,10 @@ from tiiny_craft import (
     pad,
     reshape,
     silu,
+    slice_tensor,
     transpose,
 )
-from tiiny_export.exporters.common.craft.graph import ComponentGraph, GraphBuilder
+from tiiny_export.exporters.common.craft.graph import GraphBuilder
 
 
 @dataclass(frozen=True)
@@ -129,6 +129,15 @@ class _FoldedCausalConv2d(nn.Module):
             bias=True,
             precision=precision,
         )
+        self._configure_bindings(in_channels, out_channels, kernel_size, temporal_kernel)
+
+    def _configure_bindings(
+        self,
+        in_channels: int,
+        out_channels: int,
+        kernel_size: int,
+        temporal_kernel: int,
+    ) -> None:
         transforms: tuple[TensorTransform, ...]
         if temporal_kernel > 1:
             transforms = (
@@ -343,8 +352,10 @@ class _VAEDecoderRopeTable:
         tail = self.head_dim - dim
         if tail > 0:
             half_tail = tail // 2
-            pad_val = np.zeros((*table.shape[:-1], half_tail), dtype=np.float32) if self.sine else np.ones(
-                (*table.shape[:-1], half_tail), dtype=np.float32
+            pad_val = (
+                np.zeros((*table.shape[:-1], half_tail), dtype=np.float32)
+                if self.sine
+                else np.ones((*table.shape[:-1], half_tail), dtype=np.float32)
             )
             table = np.concatenate([table[..., : dim // 2], pad_val, table[..., dim // 2 :], pad_val], axis=-1)
         return np.ascontiguousarray(table.astype(np.float16))
@@ -397,6 +408,9 @@ class H3VAEDecoderEntry(nn.Model):
                 sine=True,
             ),
         )
+        self._configure_bindings()
+
+    def _configure_bindings(self) -> None:
         self.set_checkpoint_bindings(
             {
                 "post_quant_conv.weight": CheckpointBinding("post_quant_conv.weight", absolute=True),
@@ -436,8 +450,12 @@ class H3VAEDecoderAttention(nn.Module):
             "float16",
             _OnesVector(self.head_dim),
         )
+        self.rope = RoPE()
         self.attention = FlashAttention(self.heads, is_causal=False, scale=self.head_dim**-0.5)
+        self._configure_bindings(config)
 
+    def _configure_bindings(self, config: VAEConfig) -> None:
+        dim = config.decoder_hidden_size
         perm = _partial_rope_permutation(self.head_dim, config.decoder_rotary_dim)
         qk_weight_layout = (
             TensorTransform("reshape", (self.heads, self.head_dim, dim)),
@@ -462,13 +480,12 @@ class H3VAEDecoderAttention(nn.Module):
 
     def forward(self, hidden: Tensor, rope_cos: Tensor, rope_sin: Tensor) -> Tensor:
         ones = self.qk_norm_ones.value()
-        query = self._qk_norm(reshape(self.to_q(hidden), (1, self.sequence_length, self.heads, self.head_dim)), ones)
-        key = self._qk_norm(reshape(self.to_k(hidden), (1, self.sequence_length, self.heads, self.head_dim)), ones)
-        value = transpose(
-            reshape(self.to_v(hidden), (1, self.sequence_length, self.heads, self.head_dim)), (0, 2, 1, 3)
-        )
-        query = transpose(RoPE()(query, rope_cos, rope_sin), (0, 2, 1, 3))
-        key = transpose(RoPE()(key, rope_cos, rope_sin), (0, 2, 1, 3))
+        shape = (1, self.sequence_length, self.heads, self.head_dim)
+        query = self._qk_norm(reshape(self.to_q(hidden), shape), ones)
+        key = self._qk_norm(reshape(self.to_k(hidden), shape), ones)
+        value = transpose(reshape(self.to_v(hidden), shape), (0, 2, 1, 3))
+        query = transpose(self.rope(query, rope_cos, rope_sin), (0, 2, 1, 3))
+        key = transpose(self.rope(key, rope_cos, rope_sin), (0, 2, 1, 3))
         attended = self.attention(query, key, value)
         merged = reshape(transpose(attended, (0, 2, 1, 3)), (1, self.sequence_length, self.heads * self.head_dim))
         return self.to_out(merged)
@@ -481,6 +498,9 @@ class H3VAEDecoderFeedForward(nn.Module):
         self.up = nn.Linear(dim, ffn_dim, bias=True, bits=bits)
         self.gate = nn.Linear(dim, ffn_dim, bias=True, bits=bits)
         self.down = nn.Linear(ffn_dim, dim, bias=True, bits=bits)
+        self._configure_bindings(ffn_dim)
+
+    def _configure_bindings(self, ffn_dim: int) -> None:
         self.set_checkpoint_bindings(
             {
                 "up.weight": CheckpointBinding(
@@ -532,6 +552,9 @@ class H3VAEDecoderExit(nn.Model):
             self.proj_out = nn.Linear(config.decoder_hidden_size, out_dim, bias=True, bits=bits)
         else:
             self.proj_out = nn.Linear(config.decoder_hidden_size, out_dim, bias=True, precision=None)
+        self._configure_bindings()
+
+    def _configure_bindings(self) -> None:
         self.set_checkpoint_bindings(
             {
                 "norm_out.weight": CheckpointBinding("decoder.norm_out.weight", absolute=True),
@@ -542,7 +565,7 @@ class H3VAEDecoderExit(nn.Model):
         )
 
     def forward(self, hidden: Tensor) -> Tensor:
-        projected = Slice(1, 0, self.patches)(self.proj_out(self.norm_out(hidden)))
+        projected = slice_tensor(self.proj_out(self.norm_out(hidden)), 1, 0, self.patches)
         unpacked = reshape(
             projected,
             (1, self.latent_h, self.latent_w, self.out_channels, self.patch_size, self.patch_size),
@@ -553,66 +576,39 @@ class H3VAEDecoderExit(nn.Model):
         )
 
 
-def build_vae_encode(
+def compose_vae_encode(
+    builder: GraphBuilder,
+    graph: tir.GraphBuilder,
     config: VAEConfig,
     *,
-    tile_size: int = 256,
-    bits: int = 8,
-    name: str | None = None,
-) -> ComponentGraph:
-    ratio = config.spatial_compression_ratio
-    if tile_size <= 0 or tile_size % ratio:
-        raise ValueError(f"VAE tile_size must be a positive multiple of {ratio}")
-    latent_size = tile_size // ratio
-    builder = GraphBuilder(bits)
-    inputs = {"hidden_states": tir.TensorSpec((1, config.in_channels, tile_size, tile_size), "float16")}
-    outputs = {"moments": tir.TensorSpec((1, 2 * config.latent_channels, latent_size, latent_size), "float16")}
+    hidden_states: tir.TensorHandle,
+    bits: int,
+) -> tir.TensorHandle:
+    """Register and wire the single-tile VAE encoder stage."""
     stage = builder.stage(H3VAEEncodeGraph(config, bits))
-    graph = tir.GraphBuilder(inputs)
-    (hidden_states,) = graph.inputs
-    moments = graph.call(stage, hidden_states, outputs=1)
-    return builder.finish(
-        name or f"minimax_h3_image_vae_encode_tile{tile_size}",
-        "vae_encode",
-        graph.build({"moments": moments}),
-        inputs,
-        outputs,
-    )
+    return graph.call(stage, hidden_states, outputs=1)
 
 
-def build_vae_decode(
+def compose_vae_decode(
+    builder: GraphBuilder,
+    graph: tir.GraphBuilder,
     config: VAEConfig,
     *,
-    tile_size: int = 256,
-    bits: int = 8,
-    name: str | None = None,
-) -> ComponentGraph:
-    ratio = config.spatial_compression_ratio
-    if tile_size <= 0 or tile_size % ratio:
-        raise ValueError(f"VAE tile_size must be a positive multiple of {ratio}")
-    latent_size = tile_size // ratio
-    seq_len = latent_size * latent_size + config.decoder_num_register_tokens + 1
-    builder = GraphBuilder(bits)
-    inputs = {"hidden_states": tir.TensorSpec((1, config.latent_channels, latent_size, latent_size), "float16")}
-    outputs = {"sample": tir.TensorSpec((1, config.out_channels, tile_size, tile_size), "float16")}
+    hidden_states: tir.TensorHandle,
+    latent_size: int,
+    sequence_length: int,
+    bits: int,
+) -> tir.TensorHandle:
+    """Register and wire the single-tile ViT VAE decoder stages."""
     entry_stage = builder.stage(H3VAEDecoderEntry(config, latent_size, latent_size, bits))
     block_stage = builder.stage(
-        H3VAEDecoderBlock(config, seq_len, bits),
+        H3VAEDecoderBlock(config, sequence_length, bits),
         prefix="decoder.transformer_blocks",
         indices=range(config.decoder_num_layers),
     )
     exit_stage = builder.stage(H3VAEDecoderExit(config, latent_size, latent_size, bits))
 
-    graph = tir.GraphBuilder(inputs)
-    (hidden_states,) = graph.inputs
     tokens, rope_cos, rope_sin = graph.call(entry_stage, hidden_states, outputs=3)
     with graph.loop(config.decoder_num_layers):
         tokens = graph.call(block_stage, tokens, rope_cos, rope_sin, outputs=(tokens,))
-    sample = graph.call(exit_stage, tokens, outputs=1)
-    return builder.finish(
-        name or f"minimax_h3_image_vae_decode_tile{tile_size}",
-        "vae_decode",
-        graph.build({"sample": sample}),
-        inputs,
-        outputs,
-    )
+    return graph.call(exit_stage, tokens, outputs=1)

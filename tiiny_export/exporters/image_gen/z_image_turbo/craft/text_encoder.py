@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import tiiny_ir as tir
@@ -22,7 +23,7 @@ from tiiny_craft import (
     silu,
     transpose,
 )
-from tiiny_export.exporters.common.craft.graph import ComponentGraph, GraphBuilder
+from tiiny_export.exporters.common.craft.graph import GraphBuilder
 
 
 @dataclass(frozen=True)
@@ -37,14 +38,14 @@ class TextConfig:
     rope_theta: float = 1e6
 
     @classmethod
-    def from_dict(cls, config: dict) -> TextConfig:
+    def from_dict(cls, config: dict[str, Any]) -> TextConfig:
         if config.get("hidden_act", "silu") != "silu" or config.get("attention_bias", False):
             raise ValueError("only the Turbo Qwen3 SiLU/bias-free encoder is supported")
         if config.get("rope_scaling"):
             raise ValueError("scaled text RoPE is not supported")
         return cls(**{name: config[name] for name in cls.__dataclass_fields__ if name in config})
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if (
             min(
                 self.hidden_size,
@@ -76,7 +77,7 @@ class TextRopeTable:
 
 
 class TextAttention(nn.Module):
-    def __init__(self, config: TextConfig, length: int, bits: int):
+    def __init__(self, config: TextConfig, length: int, bits: int) -> None:
         self.length = length
         self.heads = config.num_attention_heads
         self.kv_heads = config.num_key_value_heads
@@ -99,29 +100,33 @@ class TextAttention(nn.Module):
         self.o_proj = nn.Linear(self.heads * self.width, config.hidden_size, bits=bits, bias=False)
         self.q_norm = nn.RMSNorm(self.width, eps=config.rms_norm_eps)
         self.k_norm = nn.RMSNorm(self.width, eps=config.rms_norm_eps)
+        self.rope = RoPE()
 
     def forward(self, hidden: Tensor) -> Tensor:
-        query = self.q_norm(reshape(self.q_proj(hidden), (1, self.length, self.heads, self.width)))
-        key = self.k_norm(reshape(self.k_proj(hidden), (1, self.length, self.kv_heads, self.width)))
+        q_normed = self.q_norm(reshape(self.q_proj(hidden), (1, self.length, self.heads, self.width)))
+        k_normed = self.k_norm(reshape(self.k_proj(hidden), (1, self.length, self.kv_heads, self.width)))
         value = transpose(reshape(self.v_proj(hidden), (1, self.length, self.kv_heads, self.width)), (0, 2, 1, 3))
         cosine = self.cosine.value()
         sine = self.sine.value()
-        query = mul(transpose(RoPE()(query, cosine, sine), (0, 2, 1, 3)), self.width**-0.5)
-        key = transpose(RoPE()(key, cosine, sine), (0, 2, 3, 1))
+        query = mul(transpose(self.rope(q_normed, cosine, sine), (0, 2, 1, 3)), self.width**-0.5)
+        key = transpose(self.rope(k_normed, cosine, sine), (0, 2, 3, 1))
         scores = group_matmul(query, key, self.heads // self.kv_heads, precision=HMFP(8, 8))
         probabilities = masked_softmax(scores, 0)
         attended = group_matmul(probabilities, value, self.heads // self.kv_heads, precision=HMFP(8, 8))
-        return self.o_proj(reshape(transpose(attended, (0, 2, 1, 3)), (1, self.length, self.heads * self.width)))
+        context = reshape(transpose(attended, (0, 2, 1, 3)), (1, self.length, self.heads * self.width))
+        return self.o_proj(context)
 
 
 class TextMLP(nn.Module):
-    def __init__(self, config: TextConfig, bits: int):
+    def __init__(self, config: TextConfig, bits: int) -> None:
         self.gate_proj = nn.Linear(config.hidden_size, config.intermediate_size, bits=bits, bias=False)
         self.up_proj = nn.Linear(config.hidden_size, config.intermediate_size, bits=bits, bias=False)
         self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bits=bits, bias=False)
 
     def forward(self, hidden: Tensor) -> Tensor:
-        return self.down_proj(mul(silu(self.gate_proj(hidden)), self.up_proj(hidden)))
+        gated = silu(self.gate_proj(hidden))
+        up = self.up_proj(hidden)
+        return self.down_proj(mul(gated, up))
 
 
 class TextLayer(nn.Model):
@@ -133,37 +138,39 @@ class TextLayer(nn.Model):
         *,
         attention_bits: int | None = None,
         ffn_bits: int | None = None,
-    ):
+    ) -> None:
         self.input_layernorm = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.self_attn = TextAttention(config, length, bits if attention_bits is None else attention_bits)
         self.post_attention_layernorm = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.mlp = TextMLP(config, bits if ffn_bits is None else ffn_bits)
 
     def forward(self, hidden: Tensor) -> Tensor:
-        hidden = add(hidden, self.self_attn(self.input_layernorm(hidden)))
-        return add(hidden, self.mlp(self.post_attention_layernorm(hidden)))
+        attended = self.self_attn(self.input_layernorm(hidden))
+        hidden = add(hidden, attended)
+        mlp_out = self.mlp(self.post_attention_layernorm(hidden))
+        return add(hidden, mlp_out)
 
 
 class TextOutput(nn.Model):
-    def __init__(self, config: TextConfig):
+    def __init__(self, config: TextConfig) -> None:
         self.norm = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
     def forward(self, hidden: Tensor) -> Tensor:
         return self.norm(hidden)
 
 
-def build_text_encoder(
+def compose_text_encoder(
+    builder: GraphBuilder,
+    graph: tir.GraphBuilder,
     config: TextConfig,
     *,
-    context_length: int = 512,
-    bits: int = 8,
+    hidden: tir.TensorHandle,
+    context_length: int,
+    bits: int,
     attention_bits: int | None = None,
     ffn_bits: int | None = None,
-) -> ComponentGraph:
-    if context_length < 64 or context_length % 64:
-        raise ValueError("context length must be a positive multiple of 64")
-    builder = GraphBuilder(bits)
-    shape = tir.TensorSpec((1, context_length, config.hidden_size))
+) -> tir.TensorHandle:
+    """Register Qwen3 text encoder stages and wire the layer loop."""
     layers = builder.stage(
         TextLayer(config, context_length, bits, attention_bits=attention_bits, ffn_bits=ffn_bits),
         "model.layers",
@@ -171,18 +178,6 @@ def build_text_encoder(
         repeated=True,
     )
     output = builder.stage(TextOutput(config), "model")
-    layer_count = config.num_hidden_layers
-    inputs = {"input_1": shape}
-    graph = tir.GraphBuilder(inputs)
-    (hidden,) = graph.inputs
-    with graph.loop(layer_count):
+    with graph.loop(config.num_hidden_layers):
         hidden = graph.call(layers, hidden, outputs=(hidden,))
-    logits = graph.call(output, hidden, outputs=1)
-
-    return builder.finish(
-        f"text_encoder_{context_length}",
-        "text_encoder",
-        graph.build({"logits": logits}),
-        inputs,
-        {"logits": shape},
-    )
+    return graph.call(output, hidden, outputs=1)

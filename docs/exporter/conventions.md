@@ -176,8 +176,10 @@ declared in `specs.py`, never from the checkpoint directory name or the builder 
 3. `<Model>CraftPipeline(CraftExportPipeline)` overriding `graph_entries()` to return
    declarative `GraphEntry(name, builder)` pairs.
 4. `export_craft_bundle(...)` returning a `CraftBundle`.
-5. `main(argv=None)`.
-6. `if __name__ == "__main__": main()`.
+
+Standalone `main(argv=None)` / `__main__` entrypoints are optional (ad-hoc debugging can invoke
+`<Model>CraftPipeline` from an external script); if `main()` is defined, guard it with
+`if __name__ == "__main__": main()`.
 
 ### `*_cpu_export.py`
 
@@ -264,8 +266,8 @@ within the same exporter:
   `tir.TensorHandle` values. Import `GraphBuilder` directly from
   `exporters.common.craft.graph` (never from sibling `.graph`) so the import DAG stays
   strictly acyclic.
-- `craft/export.py`: `CraftExportPipeline` subclass implementing `graph_entries()`,
-  `export_craft_bundle(...)`, and a `__main__`-guarded `main()`.
+- `craft/export.py`: `CraftExportPipeline` subclass implementing `graph_entries()` and
+  `export_craft_bundle(...)` (standalone `main()` is optional and `__main__`-guarded if present).
 
 ### File headers
 
@@ -402,7 +404,7 @@ and `_build_model_post_steps()`. Do not splice a parent callback list by index.
 - Exporter and config classes follow the `<Model>Exporter` / `<Model>Config` patterns.
 - `specs.py`, `craft/specs.py`, `config_builder.py`, and `exporter.py` import cleanly without `tiiny_ir` / `tiiny_craft`.
 - `exporter.py` follows the method order above and stays orchestration-only.
-- `craft/export.py` subclasses `CraftExportPipeline`, implements `graph_entries()`, exposes `export_craft_bundle(...)`, and guards `main()` with `if __name__ == "__main__":`.
+- `craft/export.py` subclasses `CraftExportPipeline`, implements `graph_entries()`, exposes `export_craft_bundle(...)`, and (when `main()` is defined) guards it with `if __name__ == "__main__":`.
 - `craft/weights.py` subclasses `CraftWeightResolver` and never mutates checkpoints on disk.
 - Every runtime table is saved as `.safetensors` holding a row-lookup table rather than Linear/Conv/norm weights.
 - Every `config.json` key has a runtime reader; no input/output names, shapes or dtypes are copied

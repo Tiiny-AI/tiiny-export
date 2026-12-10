@@ -1,9 +1,9 @@
-"""SenseNova U1 / U1.5 8B-MoT Craft graphs (text prefill/decode, condition prefill, image MoT core/denoiser)."""
+"""SenseNova U1 / U1.5 8B-MoT Craft layers, rotary tables, and prefix graph composers."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Generic, TypeVar
+from typing import Any, Generic, TypeVar
 
 import tiiny_ir as tir
 import torch
@@ -26,7 +26,7 @@ from tiiny_craft import (
     sub,
     transpose,
 )
-from tiiny_export.exporters.image_gen.sensenova.craft.graph import ComponentGraph, GraphBuilder
+from tiiny_export.exporters.common.craft.graph import GraphBuilder
 
 
 T = TypeVar("T")
@@ -61,7 +61,7 @@ class SenseNovaModelConfig:
         return 3 * (self.patch_size * self.merge_size) ** 2
 
     @classmethod
-    def from_dict(cls, config: dict) -> SenseNovaModelConfig:
+    def from_dict(cls, config: dict[str, Any]) -> SenseNovaModelConfig:
         llm = config.get("llm_config", config)
         values = {name: llm[name] for name in cls.__dataclass_fields__ if name in llm}
         if "patch_size" in config:
@@ -140,12 +140,18 @@ def _split_head_bindings(
     }
 
 
-def build_rotary_embeddings(
+def cache_ports(config: SenseNovaModelConfig, capacity: int) -> CachePorts[tir.TensorSpec]:
+    spec = tir.TensorSpec((1, config.num_key_value_heads, capacity, config.head_dim))
+    return CachePorts(spec, spec)
+
+
+def compute_rotary_embeddings(
     config: SenseNovaModelConfig,
     *,
     max_sequence_length: int,
 ) -> dict[str, torch.Tensor]:
     """Reproduce SenseNova's FP16 temporal and spatial rotary caches from config."""
+
     def _build_cache(head_dim: int, theta: float, max_len: int) -> tuple[torch.Tensor, torch.Tensor]:
         doubled = head_dim * 2
         inv_freq_full = 1.0 / (theta ** (torch.arange(0, doubled, 2, dtype=torch.float32) / doubled))
@@ -171,10 +177,18 @@ def build_rotary_embeddings(
     }
 
 
-class SenseNovaTextAttention(nn.Module):
-    """Text-branch causal attention (RoPE on temporal half, unrotated spatial half, write-back KV cache)."""
+class _SplitRoPEAttentionBase(nn.Module):
+    """Shared split temporal/spatial QKV projections, RMSNorms, bindings, and write-back KV cache."""
 
-    def __init__(self, config: SenseNovaModelConfig, *, sequence_length: int, cache_capacity: int, bits: int) -> None:
+    def __init__(
+        self,
+        config: SenseNovaModelConfig,
+        *,
+        sequence_length: int,
+        cache_capacity: int,
+        bits: int,
+        is_causal: bool,
+    ) -> None:
         self.sequence_length = sequence_length
         self.cache_capacity = cache_capacity
         self.heads = config.num_attention_heads
@@ -192,14 +206,17 @@ class SenseNovaTextAttention(nn.Module):
         self.q_norm_hw = nn.RMSNorm(self.branch_dim, eps=config.rms_norm_eps)
         self.k_norm = nn.RMSNorm(self.branch_dim, eps=config.rms_norm_eps)
         self.k_norm_hw = nn.RMSNorm(self.branch_dim, eps=config.rms_norm_eps)
+        self.rope = RoPE()
         self.kv_cache = KVCache(axis=2, need_align=True, write_back=True)
         self.attention = FlashAttention(
             num_heads=self.heads,
             num_kv_heads=self.kv_heads,
-            is_causal=True,
+            is_causal=is_causal,
         )
+        self._configure_bindings(config.hidden_size)
 
-        bindings = {}
+    def _configure_bindings(self, hidden_size: int) -> None:
+        bindings: dict[str, CheckpointBinding] = {}
         bindings.update(
             _split_head_bindings(
                 source_proj="q_proj",
@@ -209,7 +226,7 @@ class SenseNovaTextAttention(nn.Module):
                 target_norm_hw="q_norm_hw",
                 num_heads=self.heads,
                 head_dim=self.head_dim,
-                hidden_size=config.hidden_size,
+                hidden_size=hidden_size,
             )
         )
         bindings.update(
@@ -221,10 +238,32 @@ class SenseNovaTextAttention(nn.Module):
                 target_norm_hw="k_norm_hw",
                 num_heads=self.kv_heads,
                 head_dim=self.head_dim,
-                hidden_size=config.hidden_size,
+                hidden_size=hidden_size,
             )
         )
         self.set_checkpoint_bindings(bindings)
+
+    def _project_qkv(self, hidden: Tensor) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
+        s, h, kvh, hd, bd = self.sequence_length, self.heads, self.kv_heads, self.head_dim, self.branch_dim
+        q_t = transpose(self.q_norm(reshape(self.q_proj_t(hidden), (1, s, h, bd))), (0, 2, 1, 3))
+        q_hw = transpose(self.q_norm_hw(reshape(self.q_proj_hw(hidden), (1, s, h, bd))), (0, 2, 1, 3))
+        k_t = transpose(self.k_norm(reshape(self.k_proj_t(hidden), (1, s, kvh, bd))), (0, 2, 1, 3))
+        k_hw = transpose(self.k_norm_hw(reshape(self.k_proj_hw(hidden), (1, s, kvh, bd))), (0, 2, 1, 3))
+        v = transpose(reshape(self.v_proj(hidden), (1, s, kvh, hd)), (0, 2, 1, 3))
+        return q_t, q_hw, k_t, k_hw, v
+
+
+class SenseNovaTextAttention(_SplitRoPEAttentionBase):
+    """Text-branch causal attention (RoPE on temporal half, unrotated spatial half, write-back KV cache)."""
+
+    def __init__(self, config: SenseNovaModelConfig, *, sequence_length: int, cache_capacity: int, bits: int) -> None:
+        super().__init__(
+            config,
+            sequence_length=sequence_length,
+            cache_capacity=cache_capacity,
+            bits=bits,
+            is_causal=True,
+        )
 
     def forward(
         self,
@@ -235,16 +274,11 @@ class SenseNovaTextAttention(nn.Module):
         current_input_length: Tensor,
         ports: CachePorts[Tensor],
     ) -> Tensor:
-        s, h, kvh, hd, bd = self.sequence_length, self.heads, self.kv_heads, self.head_dim, self.branch_dim
-        q_t = transpose(self.q_norm(reshape(self.q_proj_t(hidden), (1, s, h, bd))), (0, 2, 1, 3))
-        q_hw = transpose(self.q_norm_hw(reshape(self.q_proj_hw(hidden), (1, s, h, bd))), (0, 2, 1, 3))
-        k_t = transpose(self.k_norm(reshape(self.k_proj_t(hidden), (1, s, kvh, bd))), (0, 2, 1, 3))
-        k_hw = transpose(self.k_norm_hw(reshape(self.k_proj_hw(hidden), (1, s, kvh, bd))), (0, 2, 1, 3))
-        v = transpose(reshape(self.v_proj(hidden), (1, s, kvh, hd)), (0, 2, 1, 3))
+        s, h, hd = self.sequence_length, self.heads, self.head_dim
+        q_t, q_hw, k_t, k_hw, v = self._project_qkv(hidden)
 
-        rope = RoPE()
-        q = concat((rope(q_t, cos, sin), q_hw), dim=-1)
-        k = concat((rope(k_t, cos, sin), k_hw), dim=-1)
+        q = concat((self.rope(q_t, cos, sin), q_hw), dim=-1)
+        k = concat((self.rope(k_t, cos, sin), k_hw), dim=-1)
 
         k_full = self.kv_cache(k, ports.key, valid_length=past_seq_length, current_length=current_input_length)
         v_full = self.kv_cache(v, ports.value, valid_length=past_seq_length, current_length=current_input_length)
@@ -252,63 +286,21 @@ class SenseNovaTextAttention(nn.Module):
         attended = self.attention(
             q, k_full, v_full, past_seq_length=past_seq_length, current_input_length=current_input_length
         )
-        return self.o_proj(reshape(transpose(attended, (0, 2, 1, 3)), (1, s, h * hd)))
+        context = reshape(transpose(attended, (0, 2, 1, 3)), (1, s, h * hd))
+        return self.o_proj(context)
 
 
-class SenseNovaConditionAttention(nn.Module):
+class SenseNovaConditionAttention(_SplitRoPEAttentionBase):
     """Reference-image condition prefill attention (packed 2*S temporal+spatial RoPE, explicit mask, write-back KV)."""
 
     def __init__(self, config: SenseNovaModelConfig, *, sequence_length: int, cache_capacity: int, bits: int) -> None:
-        self.sequence_length = sequence_length
-        self.cache_capacity = cache_capacity
-        self.heads = config.num_attention_heads
-        self.kv_heads = config.num_key_value_heads
-        self.head_dim = config.head_dim
-        self.branch_dim = config.head_dim // 2
-
-        self.q_proj_t = nn.Linear(config.hidden_size, self.heads * self.branch_dim, bits=bits, bias=False)
-        self.q_proj_hw = nn.Linear(config.hidden_size, self.heads * self.branch_dim, bits=bits, bias=False)
-        self.k_proj_t = nn.Linear(config.hidden_size, self.kv_heads * self.branch_dim, bits=bits, bias=False)
-        self.k_proj_hw = nn.Linear(config.hidden_size, self.kv_heads * self.branch_dim, bits=bits, bias=False)
-        self.v_proj = nn.Linear(config.hidden_size, self.kv_heads * self.head_dim, bits=bits, bias=False)
-        self.o_proj = nn.Linear(self.heads * self.head_dim, config.hidden_size, bits=bits, bias=False)
-        self.q_norm = nn.RMSNorm(self.branch_dim, eps=config.rms_norm_eps)
-        self.q_norm_hw = nn.RMSNorm(self.branch_dim, eps=config.rms_norm_eps)
-        self.k_norm = nn.RMSNorm(self.branch_dim, eps=config.rms_norm_eps)
-        self.k_norm_hw = nn.RMSNorm(self.branch_dim, eps=config.rms_norm_eps)
-        self.kv_cache = KVCache(axis=2, need_align=True, write_back=True)
-        self.attention = FlashAttention(
-            num_heads=self.heads,
-            num_kv_heads=self.kv_heads,
+        super().__init__(
+            config,
+            sequence_length=sequence_length,
+            cache_capacity=cache_capacity,
+            bits=bits,
             is_causal=False,
         )
-
-        bindings = {}
-        bindings.update(
-            _split_head_bindings(
-                source_proj="q_proj",
-                source_norm_hw="q_norm_hw",
-                target_t="q_proj_t",
-                target_hw="q_proj_hw",
-                target_norm_hw="q_norm_hw",
-                num_heads=self.heads,
-                head_dim=self.head_dim,
-                hidden_size=config.hidden_size,
-            )
-        )
-        bindings.update(
-            _split_head_bindings(
-                source_proj="k_proj",
-                source_norm_hw="k_norm_hw",
-                target_t="k_proj_t",
-                target_hw="k_proj_hw",
-                target_norm_hw="k_norm_hw",
-                num_heads=self.kv_heads,
-                head_dim=self.head_dim,
-                hidden_size=config.hidden_size,
-            )
-        )
-        self.set_checkpoint_bindings(bindings)
 
     def forward(
         self,
@@ -321,17 +313,12 @@ class SenseNovaConditionAttention(nn.Module):
         ports: CachePorts[Tensor],
     ) -> Tensor:
         s, h, kvh, hd, bd = self.sequence_length, self.heads, self.kv_heads, self.head_dim, self.branch_dim
-        q_t = transpose(self.q_norm(reshape(self.q_proj_t(hidden), (1, s, h, bd))), (0, 2, 1, 3))
-        q_hw = transpose(self.q_norm_hw(reshape(self.q_proj_hw(hidden), (1, s, h, bd))), (0, 2, 1, 3))
-        k_t = transpose(self.k_norm(reshape(self.k_proj_t(hidden), (1, s, kvh, bd))), (0, 2, 1, 3))
-        k_hw = transpose(self.k_norm_hw(reshape(self.k_proj_hw(hidden), (1, s, kvh, bd))), (0, 2, 1, 3))
-        v = transpose(reshape(self.v_proj(hidden), (1, s, kvh, hd)), (0, 2, 1, 3))
+        q_t, q_hw, k_t, k_hw, v = self._project_qkv(hidden)
 
-        rope = RoPE()
         q_packed = reshape(concat((q_t, q_hw), dim=-1), (1, h, 2 * s, bd))
         k_packed = reshape(concat((k_t, k_hw), dim=-1), (1, kvh, 2 * s, bd))
-        q = reshape(rope(q_packed, rope_cos, rope_sin), (1, h, s, hd))
-        k = reshape(rope(k_packed, rope_cos, rope_sin), (1, kvh, s, hd))
+        q = reshape(self.rope(q_packed, rope_cos, rope_sin), (1, h, s, hd))
+        k = reshape(self.rope(k_packed, rope_cos, rope_sin), (1, kvh, s, hd))
 
         k_full = self.kv_cache(k, ports.key, valid_length=past_seq_length, current_length=current_input_length)
         v_full = self.kv_cache(v, ports.value, valid_length=past_seq_length, current_length=current_input_length)
@@ -344,92 +331,8 @@ class SenseNovaConditionAttention(nn.Module):
             past_seq_length=past_seq_length,
             current_input_length=current_input_length,
         )
-        return self.o_proj(reshape(transpose(attended, (0, 2, 1, 3)), (1, s, h * hd)))
-
-
-class SenseNovaMotGenAttention(nn.Module):
-    """Image-generation MoT branch attention (packed 2*I RoPE, read-only KV cache concat, explicit mask)."""
-
-    def __init__(self, config: SenseNovaModelConfig, *, sequence_length: int, cache_capacity: int, bits: int) -> None:
-        self.sequence_length = sequence_length
-        self.total_kv_length = cache_capacity + sequence_length
-        self.heads = config.num_attention_heads
-        self.kv_heads = config.num_key_value_heads
-        self.head_dim = config.head_dim
-        self.branch_dim = config.head_dim // 2
-
-        self.q_proj_t_mot_gen = nn.Linear(config.hidden_size, self.heads * self.branch_dim, bits=bits, bias=False)
-        self.q_proj_hw_mot_gen = nn.Linear(config.hidden_size, self.heads * self.branch_dim, bits=bits, bias=False)
-        self.k_proj_t_mot_gen = nn.Linear(config.hidden_size, self.kv_heads * self.branch_dim, bits=bits, bias=False)
-        self.k_proj_hw_mot_gen = nn.Linear(config.hidden_size, self.kv_heads * self.branch_dim, bits=bits, bias=False)
-        self.v_proj_mot_gen = nn.Linear(config.hidden_size, self.kv_heads * self.head_dim, bits=bits, bias=False)
-        self.o_proj_mot_gen = nn.Linear(self.heads * self.head_dim, config.hidden_size, bits=bits, bias=False)
-        self.q_norm_mot_gen = nn.RMSNorm(self.branch_dim, eps=config.rms_norm_eps)
-        self.q_norm_hw_mot_gen = nn.RMSNorm(self.branch_dim, eps=config.rms_norm_eps)
-        self.k_norm_mot_gen = nn.RMSNorm(self.branch_dim, eps=config.rms_norm_eps)
-        self.k_norm_hw_mot_gen = nn.RMSNorm(self.branch_dim, eps=config.rms_norm_eps)
-        self.kv_cache = KVCache(axis=2, need_align=True, write_back=False)
-        self.attention = FlashAttention(
-            num_heads=self.heads,
-            num_kv_heads=self.kv_heads,
-            is_causal=False,
-        )
-
-        bindings = {}
-        bindings.update(
-            _split_head_bindings(
-                source_proj="q_proj_mot_gen",
-                source_norm_hw="q_norm_hw_mot_gen",
-                target_t="q_proj_t_mot_gen",
-                target_hw="q_proj_hw_mot_gen",
-                target_norm_hw="q_norm_hw_mot_gen",
-                num_heads=self.heads,
-                head_dim=self.head_dim,
-                hidden_size=config.hidden_size,
-            )
-        )
-        bindings.update(
-            _split_head_bindings(
-                source_proj="k_proj_mot_gen",
-                source_norm_hw="k_norm_hw_mot_gen",
-                target_t="k_proj_t_mot_gen",
-                target_hw="k_proj_hw_mot_gen",
-                target_norm_hw="k_norm_hw_mot_gen",
-                num_heads=self.kv_heads,
-                head_dim=self.head_dim,
-                hidden_size=config.hidden_size,
-            )
-        )
-        self.set_checkpoint_bindings(bindings)
-
-    def forward(
-        self,
-        hidden: Tensor,
-        rope_cos: Tensor,
-        rope_sin: Tensor,
-        attention_mask: Tensor,
-        past_seq_length: Tensor,
-        current_input_length: Tensor,
-        ports: CachePorts[Tensor],
-    ) -> Tensor:
-        s, h, kvh, hd, bd = self.sequence_length, self.heads, self.kv_heads, self.head_dim, self.branch_dim
-        q_t = transpose(self.q_norm_mot_gen(reshape(self.q_proj_t_mot_gen(hidden), (1, s, h, bd))), (0, 2, 1, 3))
-        q_hw = transpose(self.q_norm_hw_mot_gen(reshape(self.q_proj_hw_mot_gen(hidden), (1, s, h, bd))), (0, 2, 1, 3))
-        k_t = transpose(self.k_norm_mot_gen(reshape(self.k_proj_t_mot_gen(hidden), (1, s, kvh, bd))), (0, 2, 1, 3))
-        k_hw = transpose(self.k_norm_hw_mot_gen(reshape(self.k_proj_hw_mot_gen(hidden), (1, s, kvh, bd))), (0, 2, 1, 3))
-        v = transpose(reshape(self.v_proj_mot_gen(hidden), (1, s, kvh, hd)), (0, 2, 1, 3))
-
-        rope = RoPE()
-        q_packed = reshape(concat((q_t, q_hw), dim=-1), (1, h, 2 * s, bd))
-        k_packed = reshape(concat((k_t, k_hw), dim=-1), (1, kvh, 2 * s, bd))
-        q = reshape(rope(q_packed, rope_cos, rope_sin), (1, h, s, hd))
-        k = reshape(rope(k_packed, rope_cos, rope_sin), (1, kvh, s, hd))
-
-        k_full = self.kv_cache(k, ports.key, valid_length=past_seq_length, current_length=current_input_length)
-        v_full = self.kv_cache(v, ports.value, valid_length=past_seq_length, current_length=current_input_length)
-
-        attended = self.attention(q, k_full, v_full, mask=attention_mask)
-        return self.o_proj_mot_gen(reshape(transpose(attended, (0, 2, 1, 3)), (1, s, h * hd)))
+        context = reshape(transpose(attended, (0, 2, 1, 3)), (1, s, h * hd))
+        return self.o_proj(context)
 
 
 class SenseNovaMLP(nn.Module):
@@ -439,7 +342,9 @@ class SenseNovaMLP(nn.Module):
         self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bits=bits, bias=False)
 
     def forward(self, hidden: Tensor) -> Tensor:
-        return self.down_proj(mul(silu(self.gate_proj(hidden)), self.up_proj(hidden)))
+        gated = silu(self.gate_proj(hidden))
+        projected = self.up_proj(hidden)
+        return self.down_proj(mul(gated, projected))
 
 
 class SenseNovaTextLayer(nn.Model):
@@ -474,13 +379,14 @@ class SenseNovaTextLayer(nn.Model):
         current_input_length: Tensor,
         ports: CachePorts[Tensor],
     ) -> Tensor:
-        hidden = add(
-            hidden,
-            self.self_attn(self.input_layernorm(hidden), cos, sin, past_seq_length, current_input_length, ports),
+        attended = self.self_attn(
+            self.input_layernorm(hidden), cos, sin, past_seq_length, current_input_length, ports
         )
+        hidden = add(hidden, attended)
         if self.gather_last_token:
             hidden = gather(hidden, sub(current_input_length, 1), dim=1)
-        return add(hidden, self.mlp(self.post_attention_layernorm(hidden)))
+        mlp_out = self.mlp(self.post_attention_layernorm(hidden))
+        return add(hidden, mlp_out)
 
 
 class SenseNovaConditionLayer(nn.Model):
@@ -516,27 +422,29 @@ class SenseNovaConditionLayer(nn.Model):
         current_input_length: Tensor,
         ports: CachePorts[Tensor],
     ) -> Tensor:
-        hidden = add(
-            hidden,
-            self.self_attn(
-                self.input_layernorm(hidden),
-                rope_cos,
-                rope_sin,
-                attention_mask,
-                past_seq_length,
-                current_input_length,
-                ports,
-            ),
+        attended = self.self_attn(
+            self.input_layernorm(hidden),
+            rope_cos,
+            rope_sin,
+            attention_mask,
+            past_seq_length,
+            current_input_length,
+            ports,
         )
+        hidden = add(hidden, attended)
         if self.gather_last_token:
             hidden = gather(hidden, sub(current_input_length, 1), dim=1)
-        return add(hidden, self.mlp(self.post_attention_layernorm(hidden)))
+        mlp_out = self.mlp(self.post_attention_layernorm(hidden))
+        return add(hidden, mlp_out)
 
 
 class SenseNovaTextHead(nn.Model):
     def __init__(self, config: SenseNovaModelConfig, *, bits: int) -> None:
         self.norm = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bits=bits, bias=False)
+        self._configure_bindings()
+
+    def _configure_bindings(self) -> None:
         self.set_checkpoint_bindings(
             {
                 "norm.weight": CheckpointBinding("language_model.model.norm.weight"),
@@ -548,95 +456,12 @@ class SenseNovaTextHead(nn.Model):
         return self.lm_head(self.norm(hidden))
 
 
-class SenseNovaImageEntry(nn.Model):
-    """Project timestep + noise_scale embeddings and add them onto image_embeds."""
-
-    def __init__(self, config: SenseNovaModelConfig, *, bits: int) -> None:
-        self.hidden_size = config.hidden_size
-        self.timestep_embedder = nn.Module()
-        self.timestep_embedder.mlp = nn.Module()
-        setattr(
-            self.timestep_embedder.mlp,
-            "0",
-            nn.Linear(config.frequency_embedding_size, config.hidden_size, bits=bits, bias=True),
-        )
-        setattr(
-            self.timestep_embedder.mlp,
-            "2",
-            nn.Linear(config.hidden_size, config.hidden_size, bits=bits, bias=True),
-        )
-        self.noise_scale_embedder = nn.Module()
-        self.noise_scale_embedder.mlp = nn.Module()
-        setattr(
-            self.noise_scale_embedder.mlp,
-            "0",
-            nn.Linear(config.frequency_embedding_size, config.hidden_size, bits=bits, bias=True),
-        )
-        setattr(
-            self.noise_scale_embedder.mlp,
-            "2",
-            nn.Linear(config.hidden_size, config.hidden_size, bits=bits, bias=True),
-        )
-
-    def forward(self, image_embeds: Tensor, timestep_embeds: Tensor, noise_scale_embeds: Tensor) -> Tensor:
-        t0 = getattr(self.timestep_embedder.mlp, "0")
-        t2 = getattr(self.timestep_embedder.mlp, "2")
-        n0 = getattr(self.noise_scale_embedder.mlp, "0")
-        n2 = getattr(self.noise_scale_embedder.mlp, "2")
-        t_emb = reshape(t2(silu(t0(timestep_embeds))), (1, 1, self.hidden_size))
-        n_emb = reshape(n2(silu(n0(noise_scale_embeds))), (1, 1, self.hidden_size))
-        return add(add(image_embeds, t_emb), n_emb)
-
-
-class SenseNovaMotGenLayer(nn.Model):
-    def __init__(
-        self,
-        config: SenseNovaModelConfig,
-        *,
-        sequence_length: int,
-        cache_capacity: int,
-        bits: int,
-        attention_bits: int | None = None,
-        ffn_bits: int | None = None,
-    ) -> None:
-        self.input_layernorm_mot_gen = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.self_attn = SenseNovaMotGenAttention(
-            config,
-            sequence_length=sequence_length,
-            cache_capacity=cache_capacity,
-            bits=bits if attention_bits is None else attention_bits,
-        )
-        self.post_attention_layernorm_mot_gen = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.mlp_mot_gen = SenseNovaMLP(config, bits=bits if ffn_bits is None else ffn_bits)
-
-    def forward(
-        self,
-        hidden: Tensor,
-        rope_cos: Tensor,
-        rope_sin: Tensor,
-        attention_mask: Tensor,
-        past_seq_length: Tensor,
-        current_input_length: Tensor,
-        ports: CachePorts[Tensor],
-    ) -> Tensor:
-        hidden = add(
-            hidden,
-            self.self_attn(
-                self.input_layernorm_mot_gen(hidden),
-                rope_cos,
-                rope_sin,
-                attention_mask,
-                past_seq_length,
-                current_input_length,
-                ports,
-            ),
-        )
-        return add(hidden, self.mlp_mot_gen(self.post_attention_layernorm_mot_gen(hidden)))
-
-
 class SenseNovaImageCoreHead(nn.Model):
     def __init__(self, config: SenseNovaModelConfig) -> None:
         self.norm_mot_gen = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self._configure_bindings()
+
+    def _configure_bindings(self) -> None:
         self.set_checkpoint_bindings(
             {"norm_mot_gen.weight": CheckpointBinding("language_model.model.norm_mot_gen.weight")}
         )
@@ -645,45 +470,61 @@ class SenseNovaImageCoreHead(nn.Model):
         return self.norm_mot_gen(hidden)
 
 
-class SenseNovaDenoiserHead(nn.Model):
-    def __init__(self, config: SenseNovaModelConfig, *, bits: int) -> None:
-        self.norm_mot_gen = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.fm_head = nn.Module()
-        setattr(self.fm_head, "0", nn.Linear(config.hidden_size, 4096, bits=bits, bias=True))
-        setattr(self.fm_head, "2", nn.Linear(4096, config.output_patch_dim, bits=bits, bias=True))
+class DenoiserHeadMLP(nn.Module):
+    def __init__(self, hidden_size: int, output_patch_dim: int, *, bits: int) -> None:
+        self.fc1 = nn.Linear(hidden_size, 4096, bits=bits, bias=True)
+        self.fc2 = nn.Linear(4096, output_patch_dim, bits=bits, bias=True)
+        self._configure_bindings()
+
+    def _configure_bindings(self) -> None:
         self.set_checkpoint_bindings(
             {
-                "norm_mot_gen.weight": CheckpointBinding("language_model.model.norm_mot_gen.weight"),
-                "fm_head.0.weight": CheckpointBinding("fm_modules.fm_head.0.weight"),
-                "fm_head.0.bias": CheckpointBinding("fm_modules.fm_head.0.bias"),
-                "fm_head.2.weight": CheckpointBinding("fm_modules.fm_head.2.weight"),
-                "fm_head.2.bias": CheckpointBinding("fm_modules.fm_head.2.bias"),
+                "fc1.weight": CheckpointBinding("0.weight"),
+                "fc1.bias": CheckpointBinding("0.bias"),
+                "fc2.weight": CheckpointBinding("2.weight"),
+                "fc2.bias": CheckpointBinding("2.bias"),
             }
         )
 
     def forward(self, hidden: Tensor) -> Tensor:
-        h = self.norm_mot_gen(hidden)
-        fc1 = getattr(self.fm_head, "0")
-        fc2 = getattr(self.fm_head, "2")
-        return fc2(gelu(fc1(h)))
+        return self.fc2(gelu(self.fc1(hidden)))
 
 
-def build_text_llm(
+class SenseNovaDenoiserHead(nn.Model):
+    def __init__(self, config: SenseNovaModelConfig, *, bits: int) -> None:
+        self.norm_mot_gen = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.fm_head = DenoiserHeadMLP(config.hidden_size, config.output_patch_dim, bits=bits)
+        self._configure_bindings()
+
+    def _configure_bindings(self) -> None:
+        self.set_checkpoint_bindings(
+            {
+                "norm_mot_gen.weight": CheckpointBinding("language_model.model.norm_mot_gen.weight", absolute=True),
+            }
+        )
+
+    def forward(self, hidden: Tensor) -> Tensor:
+        return self.fm_head(self.norm_mot_gen(hidden))
+
+
+def compose_text_llm(
+    builder: GraphBuilder,
+    graph: tir.GraphBuilder,
     config: SenseNovaModelConfig,
     *,
-    component: str,
+    inputs_embeds: tir.TensorHandle,
+    cos_emb: tir.TensorHandle,
+    sin_emb: tir.TensorHandle,
+    past_seq_length: tir.TensorHandle,
+    current_input_length: tir.TensorHandle,
     sequence_length: int,
-    cache_capacity: int = 12288,
-    bits: int = 8,
+    cache_capacity: int,
+    bits: int,
     attention_bits: int | None = None,
     ffn_bits: int | None = None,
-) -> ComponentGraph:
-    if sequence_length <= 0 or cache_capacity < sequence_length:
-        raise ValueError("text sequence_length must be positive and within cache_capacity")
-    builder = GraphBuilder(bits)
-    cache_spec = tir.TensorSpec((1, config.num_key_value_heads, cache_capacity, config.head_dim))
-    cache_ports = CachePorts(cache_spec, cache_spec)
-
+) -> tir.TensorHandle:
+    """Register stages and wire the causal SenseNova text prefill/decode loop."""
+    ports = cache_ports(config, cache_capacity)
     gather_last = sequence_length > 1
     if gather_last:
         prefix_layers = builder.stage(
@@ -698,7 +539,7 @@ def build_text_llm(
             ),
             "language_model.model.layers",
             indices=range(config.num_hidden_layers - 1),
-            layer_ports=cache_ports,
+            layer_ports=ports,
         )
         last_layer = builder.stage(
             SenseNovaTextLayer(
@@ -712,7 +553,7 @@ def build_text_llm(
             ),
             "language_model.model.layers",
             indices=(config.num_hidden_layers - 1,),
-            layer_ports=cache_ports,
+            layer_ports=ports,
         )
     else:
         all_layers = builder.stage(
@@ -727,52 +568,46 @@ def build_text_llm(
             ),
             "language_model.model.layers",
             indices=range(config.num_hidden_layers),
-            layer_ports=cache_ports,
+            layer_ports=ports,
         )
     head = builder.stage(SenseNovaTextHead(config, bits=bits))
 
-    inputs = {
-        "inputs_embeds": tir.TensorSpec((1, sequence_length, config.hidden_size)),
-        "cos_emb": tir.TensorSpec((1, 1, sequence_length, config.head_dim // 2)),
-        "sin_emb": tir.TensorSpec((1, 1, sequence_length, config.head_dim // 2)),
-        "past_seq_length": tir.TensorSpec((1,), "int32"),
-        "current_input_length": tir.TensorSpec((1,), "int32"),
-    }
-    graph = tir.GraphBuilder(inputs)
-    h, cos_emb, sin_emb, past_seq_length, current_input_length = graph.inputs
+    hidden = inputs_embeds
     if gather_last:
         with graph.loop(config.num_hidden_layers - 1):
-            h = graph.call(prefix_layers, h, cos_emb, sin_emb, past_seq_length, current_input_length, outputs=(h,))
-        h = graph.call(last_layer, h, cos_emb, sin_emb, past_seq_length, current_input_length, outputs=1)
+            hidden = graph.call(
+                prefix_layers, hidden, cos_emb, sin_emb, past_seq_length, current_input_length, outputs=(hidden,)
+            )
+        hidden = graph.call(
+            last_layer, hidden, cos_emb, sin_emb, past_seq_length, current_input_length, outputs=1
+        )
     else:
         with graph.loop(config.num_hidden_layers):
-            h = graph.call(all_layers, h, cos_emb, sin_emb, past_seq_length, current_input_length, outputs=(h,))
-    logits = graph.call(head, h, outputs=1)
-    program = graph.build({"logits": logits})
-    return builder.finish(
-        f"{component}_{cache_capacity}_{sequence_length}",
-        component,
-        program,
-        inputs,
-        {"logits": tir.TensorSpec((1, 1, config.vocab_size))},
-    )
+            hidden = graph.call(
+                all_layers, hidden, cos_emb, sin_emb, past_seq_length, current_input_length, outputs=(hidden,)
+            )
+    return graph.call(head, hidden, outputs=1)
 
 
-def build_image_condition_prefill(
+def compose_image_condition_prefill(
+    builder: GraphBuilder,
+    graph: tir.GraphBuilder,
     config: SenseNovaModelConfig,
     *,
-    sequence_length: int = 1024,
-    cache_capacity: int = 12288,
-    bits: int = 8,
+    inputs_embeds: tir.TensorHandle,
+    rope_cos: tir.TensorHandle,
+    rope_sin: tir.TensorHandle,
+    attention_mask: tir.TensorHandle,
+    past_seq_length: tir.TensorHandle,
+    current_input_length: tir.TensorHandle,
+    sequence_length: int,
+    cache_capacity: int,
+    bits: int,
     attention_bits: int | None = None,
     ffn_bits: int | None = None,
-) -> ComponentGraph:
-    if sequence_length <= 0 or cache_capacity < sequence_length:
-        raise ValueError("condition sequence_length must be positive and within cache_capacity")
-    builder = GraphBuilder(bits)
-    cache_spec = tir.TensorSpec((1, config.num_key_value_heads, cache_capacity, config.head_dim))
-    cache_ports = CachePorts(cache_spec, cache_spec)
-
+) -> tir.TensorHandle:
+    """Register stages and wire the reference-image condition prefill loop."""
+    ports = cache_ports(config, cache_capacity)
     prefix_layers = builder.stage(
         SenseNovaConditionLayer(
             config,
@@ -785,7 +620,7 @@ def build_image_condition_prefill(
         ),
         "language_model.model.layers",
         indices=range(config.num_hidden_layers - 1),
-        layer_ports=cache_ports,
+        layer_ports=ports,
     )
     last_layer = builder.stage(
         SenseNovaConditionLayer(
@@ -799,108 +634,30 @@ def build_image_condition_prefill(
         ),
         "language_model.model.layers",
         indices=(config.num_hidden_layers - 1,),
-        layer_ports=cache_ports,
+        layer_ports=ports,
     )
     head = builder.stage(SenseNovaTextHead(config, bits=bits))
 
-    inputs = {
-        "inputs_embeds": tir.TensorSpec((1, sequence_length, config.hidden_size)),
-        "rope_cos": tir.TensorSpec((1, 1, 2 * sequence_length, config.head_dim // 2)),
-        "rope_sin": tir.TensorSpec((1, 1, 2 * sequence_length, config.head_dim // 2)),
-        "attention_mask": tir.TensorSpec((1, 1, sequence_length, cache_capacity)),
-        "past_seq_length": tir.TensorSpec((1,), "int32"),
-        "current_input_length": tir.TensorSpec((1,), "int32"),
-    }
-    graph = tir.GraphBuilder(inputs)
-    h, rope_cos, rope_sin, attention_mask, past_seq_length, current_input_length = graph.inputs
+    hidden = inputs_embeds
     with graph.loop(config.num_hidden_layers - 1):
-        h = graph.call(
-            prefix_layers, h, rope_cos, rope_sin, attention_mask, past_seq_length, current_input_length, outputs=(h,)
+        hidden = graph.call(
+            prefix_layers,
+            hidden,
+            rope_cos,
+            rope_sin,
+            attention_mask,
+            past_seq_length,
+            current_input_length,
+            outputs=(hidden,),
         )
-    h = graph.call(
-        last_layer, h, rope_cos, rope_sin, attention_mask, past_seq_length, current_input_length, outputs=1
-    )
-    logits = graph.call(head, h, outputs=1)
-    program = graph.build({"logits": logits})
-    return builder.finish(
-        f"image_condition_prefill_{cache_capacity}_{sequence_length}",
-        "image_condition_prefill",
-        program,
-        inputs,
-        {"logits": tir.TensorSpec((1, 1, config.vocab_size))},
-    )
-
-
-def build_image_llm(
-    config: SenseNovaModelConfig,
-    *,
-    component: str,
-    image_token_capacity: int,
-    cache_capacity: int = 12288,
-    export_core: bool = True,
-    bits: int = 8,
-    attention_bits: int | None = None,
-    ffn_bits: int | None = None,
-) -> ComponentGraph:
-    if image_token_capacity <= 0 or cache_capacity <= 0:
-        raise ValueError("image_token_capacity and cache_capacity must be positive")
-    total_width = cache_capacity + image_token_capacity
-    builder = GraphBuilder(bits)
-    cache_spec = tir.TensorSpec((1, config.num_key_value_heads, cache_capacity, config.head_dim))
-    cache_ports = CachePorts(cache_spec, cache_spec)
-
-    entry = builder.stage(SenseNovaImageEntry(config, bits=bits), "fm_modules")
-    layers = builder.stage(
-        SenseNovaMotGenLayer(
-            config,
-            sequence_length=image_token_capacity,
-            cache_capacity=cache_capacity,
-            bits=bits,
-            attention_bits=attention_bits,
-            ffn_bits=ffn_bits,
-        ),
-        "language_model.model.layers",
-        indices=range(config.num_hidden_layers),
-        layer_ports=cache_ports,
-    )
-    head = builder.stage(
-        SenseNovaImageCoreHead(config) if export_core else SenseNovaDenoiserHead(config, bits=bits)
-    )
-
-    inputs = {
-        "image_embeds": tir.TensorSpec((1, image_token_capacity, config.hidden_size)),
-        "timestep_embeds": tir.TensorSpec((1, 1, config.frequency_embedding_size)),
-        "noise_scale_embeds": tir.TensorSpec((1, 1, config.frequency_embedding_size)),
-        "rope_cos": tir.TensorSpec((1, 1, 2 * image_token_capacity, config.head_dim // 2)),
-        "rope_sin": tir.TensorSpec((1, 1, 2 * image_token_capacity, config.head_dim // 2)),
-        "attention_mask": tir.TensorSpec((1, 1, 1, total_width)),
-        "past_seq_length": tir.TensorSpec((1,), "int32"),
-        "current_input_length": tir.TensorSpec((1,), "int32"),
-    }
-    graph = tir.GraphBuilder(inputs)
-    (
-        image_embeds,
-        timestep_embeds,
-        noise_scale_embeds,
+    hidden = graph.call(
+        last_layer,
+        hidden,
         rope_cos,
         rope_sin,
         attention_mask,
         past_seq_length,
         current_input_length,
-    ) = graph.inputs
-    h = graph.call(entry, image_embeds, timestep_embeds, noise_scale_embeds, outputs=1)
-    with graph.loop(config.num_hidden_layers):
-        h = graph.call(
-            layers, h, rope_cos, rope_sin, attention_mask, past_seq_length, current_input_length, outputs=(h,)
-        )
-    out = graph.call(head, h, outputs=1)
-    out_name = "hidden_states" if export_core else "x_pred"
-    out_dim = config.hidden_size if export_core else config.output_patch_dim
-    program = graph.build({out_name: out})
-    return builder.finish(
-        f"{component}_{image_token_capacity}_cacheconcat",
-        component,
-        program,
-        inputs,
-        {out_name: tir.TensorSpec((1, image_token_capacity, out_dim))},
+        outputs=1,
     )
+    return graph.call(head, hidden, outputs=1)

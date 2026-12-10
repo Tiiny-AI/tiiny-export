@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import tiiny_ir as tir
 
 from tiiny_craft import (
     CheckpointBinding,
-    FlashAttention,
     RoPE,
-    Slice,
     Tensor,
     TensorTransform,
     add,
@@ -19,9 +17,10 @@ from tiiny_craft import (
     reduce_sum,
     reshape,
     silu,
+    slice_tensor,
     transpose,
 )
-from tiiny_export.exporters.common.craft.graph import ComponentGraph, GraphBuilder
+from tiiny_export.exporters.common.craft.graph import GraphBuilder
 
 
 @dataclass(frozen=True)
@@ -101,6 +100,9 @@ class H3ImageProjection(nn.Model):
         else:
             # patch_dim=96 is not a multiple of 64; keep this tiny patch projection in FP16.
             self.proj_in = nn.Linear(config.patch_dim, config.hidden_size, bias=True, precision=None)
+        self._configure_bindings()
+
+    def _configure_bindings(self) -> None:
         self.set_checkpoint_bindings(
             {
                 "proj_in.weight": CheckpointBinding("proj_in.weight", absolute=True),
@@ -112,11 +114,14 @@ class H3ImageProjection(nn.Model):
         return self.proj_in(image_tokens)
 
 
-class H3DenoiserEntry(nn.Model):
+class H3DenoiserEntry(nn.Module):
     def __init__(self, config: DiTConfig, bits: int) -> None:
         self.residual_multiplier = 1.0 / config.residual_scale
         self.linear_1 = nn.Linear(config.freq_dim, config.time_embed_hidden_dim, bias=True, bits=bits)
         self.linear_2 = nn.Linear(config.time_embed_hidden_dim, config.time_embed_dim, bias=True, bits=bits)
+        self._configure_bindings()
+
+    def _configure_bindings(self) -> None:
         self.set_checkpoint_bindings(
             {
                 "linear_1.weight": CheckpointBinding("time_embedder.linear_1.weight", absolute=True),
@@ -125,19 +130,6 @@ class H3DenoiserEntry(nn.Model):
                 "linear_2.bias": CheckpointBinding("time_embedder.linear_2.bias", absolute=True),
             }
         )
-
-    def forward(
-        self,
-        hidden_states: Tensor,
-        timestep_features: Tensor,
-        rope_cos: Tensor,
-        rope_sin: Tensor,
-    ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
-        temb = self.linear_2(silu(self.linear_1(timestep_features)))
-        scaled_hidden = mul(hidden_states, self.residual_multiplier)
-        cos_t = transpose(rope_cos, (0, 2, 1, 3))
-        sin_t = transpose(rope_sin, (0, 2, 1, 3))
-        return scaled_hidden, temb, cos_t, sin_t
 
 
 class H3DenoiserQKV(nn.Module):
@@ -151,7 +143,11 @@ class H3DenoiserQKV(nn.Module):
         self.to_v = nn.Linear(config.hidden_size, inner, bias=False, bits=bits)
         self.norm_q = nn.RMSNorm(self.width, eps=config.qk_norm_eps)
         self.norm_k = nn.RMSNorm(self.width, eps=config.qk_norm_eps)
+        self.rope = RoPE()
+        self._configure_bindings(config)
 
+    def _configure_bindings(self, config: DiTConfig) -> None:
+        inner = self.heads * self.width
         perm = _partial_rope_permutation(self.width, config.rotary_dim)
         qk_layout = (
             TensorTransform("reshape", (self.heads, self.width, config.hidden_size)),
@@ -174,11 +170,12 @@ class H3DenoiserQKV(nn.Module):
         rope_cos: Tensor,
         rope_sin: Tensor,
     ) -> tuple[Tensor, Tensor, Tensor]:
-        query = self.norm_q(reshape(self.to_q(hidden), (1, self.length, self.heads, self.width)))
-        key = self.norm_k(reshape(self.to_k(hidden), (1, self.length, self.heads, self.width)))
-        value = transpose(reshape(self.to_v(hidden), (1, self.length, self.heads, self.width)), (0, 2, 1, 3))
-        query = transpose(RoPE()(query, rope_cos, rope_sin), (0, 2, 1, 3))
-        key = transpose(RoPE()(key, rope_cos, rope_sin), (0, 2, 1, 3))
+        shape = (1, self.length, self.heads, self.width)
+        q_normed = self.norm_q(reshape(self.to_q(hidden), shape))
+        k_normed = self.norm_k(reshape(self.to_k(hidden), shape))
+        query = transpose(self.rope(q_normed, rope_cos, rope_sin), (0, 2, 1, 3))
+        key = transpose(self.rope(k_normed, rope_cos, rope_sin), (0, 2, 1, 3))
+        value = transpose(reshape(self.to_v(hidden), shape), (0, 2, 1, 3))
         return query, key, value
 
 
@@ -187,10 +184,13 @@ class H3DenoiserOutputProjection(nn.Module):
         self.to_out = nn.Linear(
             config.num_attention_heads * config.attention_head_dim, config.hidden_size, bias=False, bits=bits
         )
+        self._configure_bindings(config.residual_scale)
+
+    def _configure_bindings(self, residual_scale: float) -> None:
         self.set_checkpoint_bindings(
             {
                 "to_out.weight": CheckpointBinding(
-                    "to_out.0.weight", (TensorTransform.scale(1.0 / config.residual_scale),)
+                    "to_out.0.weight", (TensorTransform.scale(1.0 / residual_scale),)
                 ),
             }
         )
@@ -199,34 +199,14 @@ class H3DenoiserOutputProjection(nn.Module):
         return self.to_out(hidden)
 
 
-class H3DenoiserAttention(H3DenoiserQKV):
-    """Monolithic reference; production scheduling separates projection and attention."""
-
-    def __init__(self, config: DiTConfig, length: int, bits: int) -> None:
-        super().__init__(config, length, bits)
-        self.to_out = nn.Linear(self.heads * self.width, config.hidden_size, bias=False, bits=bits)
-        self.attention = FlashAttention(self.heads, is_causal=False, scale=self.width**-0.5)
-        self.set_checkpoint_bindings(
-            {
-                **{name: replace(binding, absolute=False) for name, binding in self.checkpoint_bindings().items()},
-                "to_out.weight": CheckpointBinding(
-                    "to_out.0.weight", (TensorTransform.scale(1.0 / config.residual_scale),)
-                ),
-            }
-        )
-
-    def forward(self, hidden: Tensor, rope_cos: Tensor, rope_sin: Tensor, attention_mask: Tensor) -> Tensor:
-        query, key, value = super().forward(hidden, rope_cos, rope_sin)
-        attended = self.attention(query, key, value, mask=attention_mask)
-        merged = reshape(transpose(attended, (0, 2, 1, 3)), (1, self.length, self.heads * self.width))
-        return self.to_out(merged)
-
-
 class H3DenoiserFeedForward(nn.Module):
     def __init__(self, config: DiTConfig, bits: int) -> None:
         self.up = nn.Linear(config.hidden_size, config.ffn_dim, bias=False, bits=bits)
         self.gate = nn.Linear(config.hidden_size, config.ffn_dim, bias=False, bits=bits)
         self.down = nn.Linear(config.ffn_dim, config.hidden_size, bias=False, bits=bits)
+        self._configure_bindings(config)
+
+    def _configure_bindings(self, config: DiTConfig) -> None:
         self.set_checkpoint_bindings(
             {
                 "up.weight": CheckpointBinding(
@@ -255,61 +235,12 @@ def _select_modulation(
     hidden_size: int,
 ) -> Tensor:
     # modulation: (6, 6, H); selector_cols: 6 tensors of shape (1, S, 1)
-    comp_slice = Slice(1, component, component + 1)(modulation)
-    value = mul(selector_cols[0], reshape(Slice(0, 0, 1)(comp_slice), (1, 1, hidden_size)))
+    comp_slice = slice_tensor(modulation, 1, component, component + 1)
+    value = mul(selector_cols[0], reshape(slice_tensor(comp_slice, 0, 0, 1), (1, 1, hidden_size)))
     for row in range(1, 6):
-        term = mul(selector_cols[row], reshape(Slice(0, row, row + 1)(comp_slice), (1, 1, hidden_size)))
+        term = mul(selector_cols[row], reshape(slice_tensor(comp_slice, 0, row, row + 1), (1, 1, hidden_size)))
         value = add(value, term)
     return value
-
-
-class H3DenoiserBlock(nn.Model):
-    def __init__(
-        self,
-        config: DiTConfig,
-        length: int,
-        bits: int,
-        *,
-        attention_bits: int | None = None,
-        ffn_bits: int | None = None,
-    ) -> None:
-        self.length = length
-        self.hidden_size = config.hidden_size
-        scaled_eps = config.norm_eps / (config.residual_scale * config.residual_scale)
-        self.adaln_proj = nn.Linear(config.time_embed_dim, 3 * 6 * config.hidden_size, bias=True, bits=bits)
-        self.norm1 = nn.RMSNorm(config.hidden_size, eps=scaled_eps)
-        self.attn = H3DenoiserAttention(config, length, bits if attention_bits is None else attention_bits)
-        self.norm2 = nn.RMSNorm(config.hidden_size, eps=scaled_eps)
-        self.ff = H3DenoiserFeedForward(config, bits if ffn_bits is None else ffn_bits)
-        self.set_checkpoint_bindings(
-            {
-                "adaln_proj.weight": CheckpointBinding("adaln_proj.linear.weight"),
-                "adaln_proj.bias": CheckpointBinding("adaln_proj.linear.bias"),
-            }
-        )
-
-    def forward(
-        self,
-        hidden: Tensor,
-        temb: Tensor,
-        adaln_selector: Tensor,
-        rope_cos: Tensor,
-        rope_sin: Tensor,
-        attention_mask: Tensor,
-    ) -> Tensor:
-        modulation = reshape(self.adaln_proj(silu(temb)), (6, 6, self.hidden_size))
-        cols = tuple(reshape(Slice(1, row, row + 1)(adaln_selector), (1, self.length, 1)) for row in range(6))
-        shift1 = _select_modulation(cols, modulation, 0, self.hidden_size)
-        scale1 = _select_modulation(cols, modulation, 1, self.hidden_size)
-        gate1 = _select_modulation(cols, modulation, 2, self.hidden_size)
-        normed1 = add(mul(self.norm1(hidden), add(scale1, 1.0)), shift1)
-        residual = add(hidden, mul(self.attn(normed1, rope_cos, rope_sin, attention_mask), gate1))
-
-        shift2 = _select_modulation(cols, modulation, 3, self.hidden_size)
-        scale2 = _select_modulation(cols, modulation, 4, self.hidden_size)
-        gate2 = _select_modulation(cols, modulation, 5, self.hidden_size)
-        normed2 = add(mul(self.norm2(residual), add(scale2, 1.0)), shift2)
-        return add(residual, mul(self.ff(normed2), gate2))
 
 
 class H3DenoiserExit(nn.Model):
@@ -327,8 +258,11 @@ class H3DenoiserExit(nn.Model):
             bias=True,
             bits=bits,
         )
-        weight_sources = tuple(f"pdd_proj_out.{idx}.weight" for idx in range(config.num_pdd_heads))
-        bias_sources = tuple(f"pdd_proj_out.{idx}.bias" for idx in range(config.num_pdd_heads))
+        self._configure_bindings(config.num_pdd_heads)
+
+    def _configure_bindings(self, num_pdd_heads: int) -> None:
+        weight_sources = tuple(f"pdd_proj_out.{idx}.weight" for idx in range(num_pdd_heads))
+        bias_sources = tuple(f"pdd_proj_out.{idx}.bias" for idx in range(num_pdd_heads))
         self.set_checkpoint_bindings(
             {
                 "norm.weight": CheckpointBinding("norm_out.norm.weight", absolute=True),
@@ -344,101 +278,25 @@ class H3DenoiserExit(nn.Model):
     def forward(self, hidden: Tensor, temb: Tensor, adaln_selector: Tensor) -> Tensor:
         modulation = self.linear(silu(temb))
         ts = reduce_sum(reshape(adaln_selector, (self.length, 2, 3)), dim=2)
-        ts0 = reshape(Slice(1, 0, 1)(ts), (1, self.length, 1))
-        ts1 = reshape(Slice(1, 1, 2)(ts), (1, self.length, 1))
-        m0 = reshape(Slice(0, 0, 1)(modulation), (1, 1, 2 * self.hidden_size))
-        m1 = reshape(Slice(0, 1, 2)(modulation), (1, 1, 2 * self.hidden_size))
+        ts0 = reshape(slice_tensor(ts, 1, 0, 1), (1, self.length, 1))
+        ts1 = reshape(slice_tensor(ts, 1, 1, 2), (1, self.length, 1))
+        m0 = reshape(slice_tensor(modulation, 0, 0, 1), (1, 1, 2 * self.hidden_size))
+        m1 = reshape(slice_tensor(modulation, 0, 1, 2), (1, 1, 2 * self.hidden_size))
         values = add(mul(ts0, m0), mul(ts1, m1))
-        shift = Slice(2, 0, self.hidden_size)(values)
-        scale = Slice(2, self.hidden_size, 2 * self.hidden_size)(values)
+        shift = slice_tensor(values, 2, 0, self.hidden_size)
+        scale = slice_tensor(values, 2, self.hidden_size, 2 * self.hidden_size)
         normed = add(mul(self.norm(hidden), add(scale, 1.0)), shift)
         return reshape(self.pdd_output(normed), (1, self.length, self.num_pdd_heads, self.patch_dim))
 
 
-def build_image_projection(
+def compose_image_projection(
+    builder: GraphBuilder,
+    graph: tir.GraphBuilder,
     config: DiTConfig,
     *,
-    image_token_capacity: int,
-    bits: int = 4,
-    name: str | None = None,
-) -> ComponentGraph:
-    if image_token_capacity < 1:
-        raise ValueError("image_token_capacity must be positive")
-    builder = GraphBuilder(bits)
-    inputs = {
-        "image_tokens": tir.TensorSpec((1, image_token_capacity, config.patch_dim), "float16"),
-    }
-    outputs = {
-        "image_embeds": tir.TensorSpec((1, image_token_capacity, config.hidden_size), "float16"),
-    }
+    image_tokens: tir.TensorHandle,
+    bits: int,
+) -> tir.TensorHandle:
+    """Register and wire the DiT input patch projection stage."""
     proj_stage = builder.stage(H3ImageProjection(config, bits))
-    graph = tir.GraphBuilder(inputs)
-    (image_tokens,) = graph.inputs
-    image_embeds = graph.call(proj_stage, image_tokens, outputs=1)
-    return builder.finish(
-        name or f"minimax_h3_image_image_projection_i{image_token_capacity}",
-        "image_projection",
-        graph.build({"image_embeds": image_embeds}),
-        inputs,
-        outputs,
-    )
-
-
-def build_monolithic_denoiser(
-    config: DiTConfig,
-    *,
-    packed_length: int,
-    bits: int = 4,
-    attention_bits: int | None = None,
-    ffn_bits: int | None = None,
-    sensitive_bits: int = 8,
-    name: str | None = None,
-) -> ComponentGraph:
-    if packed_length <= 0 or packed_length % 64:
-        raise ValueError("packed_length must be a positive multiple of 64")
-    if sensitive_bits not in (4, 8):
-        raise ValueError("sensitive_bits must be 4 or 8")
-    builder = GraphBuilder(bits)
-    inputs = {
-        "hidden_states": tir.TensorSpec((1, packed_length, config.hidden_size), "float16"),
-        "timestep_features": tir.TensorSpec((2, config.freq_dim), "float16"),
-        "adaln_selector": tir.TensorSpec((packed_length, 6), "float16"),
-        "rope_cos": tir.TensorSpec((1, 1, packed_length, config.attention_head_dim), "float16"),
-        "rope_sin": tir.TensorSpec((1, 1, packed_length, config.attention_head_dim), "float16"),
-        "attention_mask": tir.TensorSpec((1, 1, 1, packed_length), "float16"),
-    }
-    outputs = {
-        "image_velocities": tir.TensorSpec((1, packed_length, config.num_pdd_heads, config.patch_dim), "float16"),
-    }
-    entry_stage = builder.stage(H3DenoiserEntry(config, sensitive_bits))
-    block_stage = builder.stage(
-        H3DenoiserBlock(config, packed_length, bits, attention_bits=attention_bits, ffn_bits=ffn_bits),
-        prefix="transformer_blocks",
-        indices=range(config.num_layers),
-    )
-    exit_stage = builder.stage(H3DenoiserExit(config, packed_length, sensitive_bits))
-
-    graph = tir.GraphBuilder(inputs)
-    (
-        hidden_states,
-        timestep_features,
-        adaln_selector,
-        rope_cos,
-        rope_sin,
-        attention_mask,
-    ) = graph.inputs
-
-    hidden, temb, cos_t, sin_t = graph.call(
-        entry_stage, hidden_states, timestep_features, rope_cos, rope_sin, outputs=4
-    )
-    with graph.loop(config.num_layers):
-        hidden = graph.call(block_stage, hidden, temb, adaln_selector, cos_t, sin_t, attention_mask, outputs=(hidden,))
-    velocities = graph.call(exit_stage, hidden, temb, adaln_selector, outputs=1)
-
-    return builder.finish(
-        name or f"minimax_h3_image_denoiser_tok{packed_length}",
-        "denoiser",
-        graph.build({"image_velocities": velocities}),
-        inputs,
-        outputs,
-    )
+    return graph.call(proj_stage, image_tokens, outputs=1)

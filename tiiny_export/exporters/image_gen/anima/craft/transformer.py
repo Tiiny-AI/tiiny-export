@@ -1,8 +1,10 @@
-"""Anima CosmosTransformer3DModel denoiser with residual-stream FP16 scaling."""
+"""Anima CosmosTransformer3DModel config, RoPE tables, windowed blocks, and graph schedule."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import tiiny_ir as tir
@@ -12,11 +14,8 @@ from tiiny_craft import (
     HMFP,
     CheckpointBinding,
     DerivedConstant,
-    LayerNorm,
-    MaskedAdd,
     QuantizationPolicy,
     RoPE,
-    Slice,
     Tensor,
     TensorTransform,
     WeightQuantization,
@@ -29,10 +28,14 @@ from tiiny_craft import (
     nn,
     reshape,
     silu,
+    slice_tensor,
     softmax,
     transpose,
 )
-from tiiny_export.exporters.common.craft.graph import ComponentGraph, GraphBuilder
+from tiiny_export.exporters.common.craft.attention import StaticAttentionStage, pack_kv_if_hmfp8, qkv_workspace_specs
+from tiiny_export.exporters.common.craft.dynamic import preferred_static_attention_config
+from tiiny_export.exporters.common.craft.graph import GraphBuilder
+from tiiny_export.exporters.common.craft.schedule import append_ping_pong_layers
 
 
 DEFAULT_STREAM_SCALE = 0.125
@@ -52,7 +55,7 @@ class TransformerConfig:
     rope_scale: tuple[float, float, float] = (1.0, 4.0, 4.0)
 
     @classmethod
-    def from_dict(cls, config: dict) -> TransformerConfig:
+    def from_dict(cls, config: dict[str, Any]) -> TransformerConfig:
         values = {name: config[name] for name in cls.__dataclass_fields__ if name in config}
         if "patch_size" in values:
             values["patch_size"] = tuple(int(v) for v in values["patch_size"])
@@ -117,25 +120,61 @@ class CosmosRopeAxisTable:
         return values.to(torch.float16).numpy()
 
 
-def _scale_transforms(factor: float) -> tuple[TensorTransform, ...]:
+def scale_transforms(factor: float) -> tuple[TensorTransform, ...]:
     if factor == 1.0:
         return ()
     return (TensorTransform.scale(factor),)
 
 
-class TransformerEntry(nn.Model):
+class CosmosFFN(nn.Module):
+    def __init__(self, config: TransformerConfig, bits: int, stream_scale: float) -> None:
+        self.proj_in = nn.Linear(config.hidden_size, config.ffn_dim, bits=bits, bias=False)
+        self.proj_out = nn.Linear(config.ffn_dim, config.hidden_size, bits=bits, bias=False)
+        self._configure_bindings(stream_scale)
+
+    def _configure_bindings(self, stream_scale: float) -> None:
+        self.set_checkpoint_bindings(
+            {
+                "proj_in.weight": CheckpointBinding("net.0.proj.weight"),
+                "proj_out.weight": CheckpointBinding("net.2.weight", scale_transforms(stream_scale)),
+            }
+        )
+
+    def forward(self, hidden: Tensor) -> Tensor:
+        return self.proj_out(gelu(self.proj_in(hidden), approximate=False))
+
+
+class AnimaTimePrep(nn.Model):
+    def __init__(self, config: TransformerConfig, bits: int) -> None:
+        self.t_linear_1 = nn.Linear(config.hidden_size, config.hidden_size, bits=bits, bias=False)
+        self.t_linear_2 = nn.Linear(config.hidden_size, config.hidden_size * 3, bits=bits, bias=False)
+        self.t_norm = nn.RMSNorm(config.hidden_size, eps=1e-6)
+        self._configure_bindings()
+
+    def _configure_bindings(self) -> None:
+        self.set_checkpoint_bindings(
+            {
+                "t_linear_1.weight": CheckpointBinding("core.time_embed.t_embedder.linear_1.weight"),
+                "t_linear_2.weight": CheckpointBinding("core.time_embed.t_embedder.linear_2.weight"),
+                "t_norm.weight": CheckpointBinding("core.time_embed.norm.weight"),
+            }
+        )
+
+    def forward(self, timesteps_proj: Tensor) -> tuple[Tensor, Tensor]:
+        return self.t_norm(timesteps_proj), self.t_linear_2(silu(self.t_linear_1(timesteps_proj)))
+
+
+class AnimaRopeStage(nn.Model):
     def __init__(
         self,
         config: TransformerConfig,
         *,
-        image_tokens: int,
+        total_tokens: int,
         max_position_t: int,
         max_position_h: int,
         max_position_w: int,
-        bits: int,
-        stream_scale: float,
     ) -> None:
-        self.image_tokens = image_tokens
+        self.total_tokens = total_tokens
         self.head_dim = config.attention_head_dim
         dim_t, dim_h, dim_w = config.rope_dims
         ntk_t, ntk_h, ntk_w = config.ntk_factors
@@ -177,36 +216,11 @@ class TransformerEntry(nn.Model):
             CosmosRopeAxisTable(max_position_w, dim_w, ntk_w, True),
         )
 
-        self.t_linear_1 = nn.Linear(config.hidden_size, config.hidden_size, bits=bits, bias=False)
-        self.t_linear_2 = nn.Linear(config.hidden_size, config.hidden_size * 3, bits=bits, bias=False)
-        self.t_norm = nn.RMSNorm(config.hidden_size, eps=1e-6)
-        patch_prec = None if config.patch_in_dim % 64 else QuantizationPolicy(weights=WeightQuantization(bits=bits))
-        self.patch_proj = nn.Linear(config.patch_in_dim, config.hidden_size, precision=patch_prec, bias=False)
-        self.set_checkpoint_bindings(
-            {
-                "t_linear_1.weight": CheckpointBinding("core.time_embed.t_embedder.linear_1.weight"),
-                "t_linear_2.weight": CheckpointBinding("core.time_embed.t_embedder.linear_2.weight"),
-                "t_norm.weight": CheckpointBinding("core.time_embed.norm.weight"),
-                "patch_proj.weight": CheckpointBinding(
-                    "core.patch_embed.proj.weight", _scale_transforms(stream_scale)
-                ),
-            }
-        )
-
-    def forward(
-        self,
-        image_tokens: Tensor,
-        timesteps_proj: Tensor,
-        image_position_ids: Tensor,
-    ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
-        hidden = self.patch_proj(image_tokens)
-        temb = self.t_linear_2(silu(self.t_linear_1(timesteps_proj)))
-        embedded_t = self.t_norm(timesteps_proj)
-
-        pos_flat = reshape(image_position_ids, (self.image_tokens, 3))
-        idx_t = reshape(Slice(-1, 0, 1)(pos_flat), (self.image_tokens,))
-        idx_h = reshape(Slice(-1, 1, 2)(pos_flat), (self.image_tokens,))
-        idx_w = reshape(Slice(-1, 2, 3)(pos_flat), (self.image_tokens,))
+    def forward(self, image_position_ids: Tensor) -> tuple[Tensor, Tensor]:
+        pos_flat = reshape(image_position_ids, (self.total_tokens, 3))
+        idx_t = reshape(slice_tensor(pos_flat, -1, 0, 1), (self.total_tokens,))
+        idx_h = reshape(slice_tensor(pos_flat, -1, 1, 2), (self.total_tokens,))
+        idx_w = reshape(slice_tensor(pos_flat, -1, 2, 3), (self.total_tokens,))
 
         t_cos = gather(self.rope_t_cos.value(), idx_t, dim=0)
         h_cos = gather(self.rope_h_cos.value(), idx_h, dim=0)
@@ -217,32 +231,81 @@ class TransformerEntry(nn.Model):
 
         cos_cat = concat((t_cos, h_cos, w_cos, t_cos, h_cos, w_cos), dim=-1)
         sin_cat = concat((t_sin, h_sin, w_sin, t_sin, h_sin, w_sin), dim=-1)
-        cos = reshape(cos_cat, (1, self.image_tokens, 1, self.head_dim))
-        sin = reshape(sin_cat, (1, self.image_tokens, 1, self.head_dim))
-        return hidden, embedded_t, temb, cos, sin
+        cos = reshape(cos_cat, (1, self.total_tokens, 1, self.head_dim))
+        sin = reshape(sin_cat, (1, self.total_tokens, 1, self.head_dim))
+        return cos, sin
 
 
-class CosmosAdaLNZero(nn.Module):
+class AnimaImageWindowEntry(nn.Model):
+    def __init__(self, config: TransformerConfig, *, bits: int, stream_scale: float) -> None:
+        patch_prec = None if config.patch_in_dim % 64 else QuantizationPolicy(weights=WeightQuantization(bits=bits))
+        self.patch_proj = nn.Linear(config.patch_in_dim, config.hidden_size, precision=patch_prec, bias=False)
+        self._configure_bindings(stream_scale)
+
+    def _configure_bindings(self, stream_scale: float) -> None:
+        self.set_checkpoint_bindings(
+            {
+                "patch_proj.weight": CheckpointBinding(
+                    "core.patch_embed.proj.weight", scale_transforms(stream_scale)
+                ),
+            }
+        )
+
+    def forward(self, image_tokens: Tensor) -> Tensor:
+        return self.patch_proj(image_tokens)
+
+
+class AdaLNModulation(nn.Module):
     def __init__(self, hidden_size: int, lora_dim: int, bits: int) -> None:
-        self.hidden_size = hidden_size
         self.linear_1 = nn.Linear(hidden_size, lora_dim, bits=bits, bias=False)
         self.linear_2 = nn.Linear(lora_dim, hidden_size * 3, bits=bits, bias=False)
 
+    def forward(self, activated_t: Tensor, temb: Tensor) -> Tensor:
+        return add(self.linear_2(self.linear_1(activated_t)), temb)
+
+
+class CrossAttentionKV(nn.Module):
+    def __init__(self, config: TransformerConfig, text_tokens: int, bits: int) -> None:
+        self.text_tokens = text_tokens
+        self.heads = config.num_attention_heads
+        self.head_dim = config.attention_head_dim
+        d = config.hidden_size
+        self.to_k = nn.Linear(config.text_embed_dim, d, bits=bits, bias=False)
+        self.to_v = nn.Linear(config.text_embed_dim, d, bits=bits, bias=False)
+        self.norm_k = nn.RMSNorm(self.head_dim, eps=1e-6)
+
+    def forward(self, context: Tensor) -> tuple[Tensor, Tensor]:
+        kv_shape = (1, self.text_tokens, self.heads, self.head_dim)
+        key = self.norm_k(reshape(self.to_k(context), kv_shape))
+        cross_k = transpose(key, (0, 2, 3, 1))
+        cross_v = transpose(reshape(self.to_v(context), kv_shape), (0, 2, 1, 3))
+        return cross_k, cross_v
+
+
+class AnimaLayerSetup(nn.Model):
+    """Per-layer AdaLN modulation + text cross-attention K/V projection (once per layer)."""
+
+    def __init__(self, config: TransformerConfig, text_tokens: int, *, bits: int, attention_bits: int) -> None:
+        d, lora = config.hidden_size, config.adaln_lora_dim
+        self.norm1 = AdaLNModulation(d, lora, bits)
+        self.norm2 = AdaLNModulation(d, lora, bits)
+        self.norm3 = AdaLNModulation(d, lora, bits)
+        self.attn2 = CrossAttentionKV(config, text_tokens, attention_bits)
+
     def forward(
-        self, hidden: Tensor, embedded_t: Tensor, temb: Tensor
-    ) -> tuple[Tensor, Tensor]:
-        mod = add(self.linear_2(self.linear_1(silu(embedded_t))), temb)
-        d = self.hidden_size
-        shift = Slice(-1, 0, d)(mod)
-        scale = Slice(-1, d, 2 * d)(mod)
-        gate = Slice(-1, 2 * d, 3 * d)(mod)
-        normed = LayerNorm(d, eps=1e-6, force_fp32=True)(hidden)
-        return add(mul(normed, add(scale, 1.0)), shift), gate
+        self, context: Tensor, embedded_t: Tensor, temb: Tensor
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
+        activated_t = silu(embedded_t)
+        mod1 = self.norm1(activated_t, temb)
+        mod2 = self.norm2(activated_t, temb)
+        mod3 = self.norm3(activated_t, temb)
+        cross_k, cross_v = self.attn2(context)
+        return mod1, mod2, mod3, cross_k, cross_v
 
 
-class CosmosSelfAttention(nn.Module):
-    def __init__(self, config: TransformerConfig, seq_len: int, bits: int, stream_scale: float) -> None:
-        self.seq_len = seq_len
+class SelfAttentionQKV(nn.Module):
+    def __init__(self, config: TransformerConfig, window: int, bits: int) -> None:
+        self.window = window
         self.heads = config.num_attention_heads
         self.head_dim = config.attention_head_dim
         d = config.hidden_size
@@ -251,216 +314,296 @@ class CosmosSelfAttention(nn.Module):
         self.to_v = nn.Linear(d, d, bits=bits, bias=False)
         self.norm_q = nn.RMSNorm(self.head_dim, eps=1e-6)
         self.norm_k = nn.RMSNorm(self.head_dim, eps=1e-6)
-        self.to_out = nn.Linear(d, d, bits=bits, bias=False)
+        self.rope = RoPE()
+
+    def forward(self, normed: Tensor, cos: Tensor, sin: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+        qkv_shape = (1, self.window, self.heads, self.head_dim)
+        q_normed = self.norm_q(reshape(self.to_q(normed), qkv_shape))
+        k_normed = self.norm_k(reshape(self.to_k(normed), qkv_shape))
+        v = transpose(reshape(self.to_v(normed), qkv_shape), (0, 2, 1, 3))
+        q = mul(transpose(self.rope(q_normed, cos, sin), (0, 2, 1, 3)), self.head_dim**-0.5)
+        k = transpose(self.rope(k_normed, cos, sin), (0, 2, 1, 3))
+        k, v = pack_kv_if_hmfp8(k, v, kv_precision="hmfp8")
+        return q, k, v
+
+
+class AnimaSelfWindowQKV(nn.Model):
+    def __init__(self, config: TransformerConfig, window: int, bits: int) -> None:
+        self.dim = config.hidden_size
+        self.norm = nn.LayerNorm(self.dim, eps=1e-6, elementwise_affine=False)
+        self.attn1 = SelfAttentionQKV(config, window, bits)
+
+    def forward(self, hidden: Tensor, mod1: Tensor, cos: Tensor, sin: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+        d = self.dim
+        shift = slice_tensor(mod1, -1, 0, d)
+        scale = slice_tensor(mod1, -1, d, 2 * d)
+        normed = add(mul(self.norm(hidden), add(scale, 1.0)), shift)
+        return self.attn1(normed, cos, sin)
+
+
+class SelfAttentionOut(nn.Module):
+    def __init__(self, hidden_size: int, window: int, bits: int, stream_scale: float) -> None:
+        self.hidden_size = hidden_size
+        self.window = window
+        self.to_out = nn.Linear(hidden_size, hidden_size, bits=bits, bias=False)
+        self._configure_bindings(stream_scale)
+
+    def _configure_bindings(self, stream_scale: float) -> None:
         self.set_checkpoint_bindings(
-            {
-                "to_out.weight": CheckpointBinding("to_out.0.weight", _scale_transforms(stream_scale)),
-            }
+            {"to_out.weight": CheckpointBinding("to_out.0.weight", scale_transforms(stream_scale))}
         )
 
-    def forward(
-        self, hidden: Tensor, cos: Tensor, sin: Tensor, mask: Tensor
-    ) -> Tensor:
-        q = self.norm_q(reshape(self.to_q(hidden), (1, self.seq_len, self.heads, self.head_dim)))
-        k = self.norm_k(reshape(self.to_k(hidden), (1, self.seq_len, self.heads, self.head_dim)))
-        v = transpose(reshape(self.to_v(hidden), (1, self.seq_len, self.heads, self.head_dim)), (0, 2, 1, 3))
-        q = mul(transpose(RoPE()(q, cos, sin), (0, 2, 1, 3)), self.head_dim**-0.5)
-        k = transpose(RoPE()(k, cos, sin), (0, 2, 3, 1))
-        scores = MaskedAdd()(matmul(q, k, precision=HMFP(8, 8)), mask)
-        probs = softmax(scores, dim=-1)
-        attended = matmul(probs, v, precision=HMFP(8, 8))
-        return self.to_out(reshape(transpose(attended, (0, 2, 1, 3)), (1, self.seq_len, self.heads * self.head_dim)))
+    def forward(self, self_ctx: Tensor) -> Tensor:
+        flat = reshape(transpose(self_ctx, (0, 2, 1, 3)), (1, self.window, self.hidden_size))
+        return self.to_out(flat)
 
 
-class CosmosCrossAttention(nn.Module):
-    def __init__(
-        self, config: TransformerConfig, image_tokens: int, text_tokens: int, bits: int, stream_scale: float
-    ) -> None:
-        self.image_tokens = image_tokens
-        self.text_tokens = text_tokens
+class CrossAttentionQueryOut(nn.Module):
+    def __init__(self, config: TransformerConfig, window: int, bits: int, stream_scale: float) -> None:
+        self.window = window
         self.heads = config.num_attention_heads
         self.head_dim = config.attention_head_dim
         d = config.hidden_size
         self.to_q = nn.Linear(d, d, bits=bits, bias=False)
-        self.to_k = nn.Linear(config.text_embed_dim, d, bits=bits, bias=False)
-        self.to_v = nn.Linear(config.text_embed_dim, d, bits=bits, bias=False)
         self.norm_q = nn.RMSNorm(self.head_dim, eps=1e-6)
-        self.norm_k = nn.RMSNorm(self.head_dim, eps=1e-6)
         self.to_out = nn.Linear(d, d, bits=bits, bias=False)
+        self._configure_bindings(stream_scale)
+
+    def _configure_bindings(self, stream_scale: float) -> None:
         self.set_checkpoint_bindings(
-            {
-                "to_out.weight": CheckpointBinding("to_out.0.weight", _scale_transforms(stream_scale)),
-            }
+            {"to_out.weight": CheckpointBinding("to_out.0.weight", scale_transforms(stream_scale))}
         )
 
-    def forward(self, hidden: Tensor, context: Tensor) -> Tensor:
-        q = self.norm_q(reshape(self.to_q(hidden), (1, self.image_tokens, self.heads, self.head_dim)))
-        k = self.norm_k(reshape(self.to_k(context), (1, self.text_tokens, self.heads, self.head_dim)))
-        v = transpose(reshape(self.to_v(context), (1, self.text_tokens, self.heads, self.head_dim)), (0, 2, 1, 3))
-        q = mul(transpose(q, (0, 2, 1, 3)), self.head_dim**-0.5)
-        k = transpose(k, (0, 2, 3, 1))
-        probs = softmax(matmul(q, k, precision=HMFP(8, 8)), dim=-1)
-        attended = matmul(probs, v, precision=HMFP(8, 8))
-        out = reshape(transpose(attended, (0, 2, 1, 3)), (1, self.image_tokens, self.heads * self.head_dim))
-        return self.to_out(out)
+    def forward(self, normed: Tensor, cross_k: Tensor, cross_v: Tensor) -> Tensor:
+        d, h, hd, w = self.heads * self.head_dim, self.heads, self.head_dim, self.window
+        q_normed = self.norm_q(reshape(self.to_q(normed), (1, w, h, hd)))
+        q = mul(transpose(q_normed, (0, 2, 1, 3)), hd**-0.5)
+        probs = softmax(matmul(q, cross_k, precision=HMFP(8, 8)), dim=-1)
+        cross_ctx = matmul(probs, cross_v, precision=HMFP(8, 8))
+        flat = reshape(transpose(cross_ctx, (0, 2, 1, 3)), (1, w, d))
+        return self.to_out(flat)
 
 
-class CosmosFFN(nn.Module):
-    def __init__(self, config: TransformerConfig, bits: int, stream_scale: float) -> None:
-        self.proj_in = nn.Linear(config.hidden_size, config.ffn_dim, bits=bits, bias=False)
-        self.proj_out = nn.Linear(config.ffn_dim, config.hidden_size, bits=bits, bias=False)
-        self.set_checkpoint_bindings(
-            {
-                "proj_in.weight": CheckpointBinding("net.0.proj.weight"),
-                "proj_out.weight": CheckpointBinding("net.2.weight", _scale_transforms(stream_scale)),
-            }
-        )
+class AnimaWindowPostCrossFFN(nn.Model):
+    """Windowed self-attention output projection + in-window cross-attention + FFN."""
 
-    def forward(self, hidden: Tensor) -> Tensor:
-        return self.proj_out(gelu(self.proj_in(hidden), approximate=False))
-
-
-class CosmosBlock(nn.Model):
     def __init__(
         self,
         config: TransformerConfig,
+        window: int,
         *,
-        image_tokens: int,
-        text_tokens: int,
-        bits: int,
-        attention_bits: int | None = None,
-        ffn_bits: int | None = None,
-        stream_scale: float = DEFAULT_STREAM_SCALE,
+        attention_bits: int,
+        ffn_bits: int,
+        stream_scale: float,
     ) -> None:
-        attn_bits = bits if attention_bits is None else attention_bits
-        mlp_bits = bits if ffn_bits is None else ffn_bits
-        self.norm1 = CosmosAdaLNZero(config.hidden_size, config.adaln_lora_dim, bits)
-        self.attn1 = CosmosSelfAttention(config, image_tokens, attn_bits, stream_scale)
-        self.norm2 = CosmosAdaLNZero(config.hidden_size, config.adaln_lora_dim, bits)
-        self.attn2 = CosmosCrossAttention(config, image_tokens, text_tokens, attn_bits, stream_scale)
-        self.norm3 = CosmosAdaLNZero(config.hidden_size, config.adaln_lora_dim, bits)
-        self.ff = CosmosFFN(config, mlp_bits, stream_scale)
+        d = config.hidden_size
+        self.dim = d
+        self.attn1 = SelfAttentionOut(d, window, attention_bits, stream_scale)
+        self.attn2 = CrossAttentionQueryOut(config, window, attention_bits, stream_scale)
+        self.ff = CosmosFFN(config, ffn_bits, stream_scale)
+        self.norm2 = nn.LayerNorm(d, eps=1e-6, elementwise_affine=False)
+        self.norm3 = nn.LayerNorm(d, eps=1e-6, elementwise_affine=False)
 
     def forward(
         self,
         hidden: Tensor,
-        context: Tensor,
-        embedded_t: Tensor,
-        temb: Tensor,
-        cos: Tensor,
-        sin: Tensor,
-        mask: Tensor,
+        self_ctx: Tensor,
+        mod1: Tensor,
+        mod2: Tensor,
+        mod3: Tensor,
+        cross_k: Tensor,
+        cross_v: Tensor,
     ) -> Tensor:
-        normed, gate = self.norm1(hidden, embedded_t, temb)
-        hidden = add(hidden, mul(gate, self.attn1(normed, cos, sin, mask)))
-        normed, gate = self.norm2(hidden, embedded_t, temb)
-        hidden = add(hidden, mul(gate, self.attn2(normed, context)))
-        normed, gate = self.norm3(hidden, embedded_t, temb)
-        return add(hidden, mul(gate, self.ff(normed)))
+        d = self.dim
+        gate1 = slice_tensor(mod1, -1, 2 * d, 3 * d)
+        hidden = add(hidden, mul(gate1, self.attn1(self_ctx)))
+
+        shift2 = slice_tensor(mod2, -1, 0, d)
+        scale2 = slice_tensor(mod2, -1, d, 2 * d)
+        gate2 = slice_tensor(mod2, -1, 2 * d, 3 * d)
+        norm2 = add(mul(self.norm2(hidden), add(scale2, 1.0)), shift2)
+        hidden = add(hidden, mul(gate2, self.attn2(norm2, cross_k, cross_v)))
+
+        shift3 = slice_tensor(mod3, -1, 0, d)
+        scale3 = slice_tensor(mod3, -1, d, 2 * d)
+        gate3 = slice_tensor(mod3, -1, 2 * d, 3 * d)
+        norm3 = add(mul(self.norm3(hidden), add(scale3, 1.0)), shift3)
+        return add(hidden, mul(gate3, self.ff(norm3)))
 
 
-class CosmosOutput(nn.Model):
+class AnimaOutputMod(nn.Model):
     def __init__(self, config: TransformerConfig, bits: int) -> None:
-        self.hidden_size = config.hidden_size
+        self.dim = config.hidden_size
         self.linear_1 = nn.Linear(config.hidden_size, config.adaln_lora_dim, bits=bits, bias=False)
         self.linear_2 = nn.Linear(config.adaln_lora_dim, config.hidden_size * 2, bits=bits, bias=False)
-        self.proj_out = nn.Linear(config.hidden_size, config.patch_out_dim, bits=bits, bias=False)
+        self._configure_bindings()
+
+    def _configure_bindings(self) -> None:
         self.set_checkpoint_bindings(
             {
                 "linear_1.weight": CheckpointBinding("core.norm_out.linear_1.weight"),
                 "linear_2.weight": CheckpointBinding("core.norm_out.linear_2.weight"),
-                "proj_out.weight": CheckpointBinding("core.proj_out.weight"),
             }
         )
 
-    def forward(self, hidden: Tensor, embedded_t: Tensor, temb: Tensor) -> Tensor:
-        d = self.hidden_size
-        mod = add(self.linear_2(self.linear_1(silu(embedded_t))), Slice(-1, 0, 2 * d)(temb))
-        shift = Slice(-1, 0, d)(mod)
-        scale = Slice(-1, d, 2 * d)(mod)
-        normed = LayerNorm(d, eps=1e-6, force_fp32=True)(hidden)
+    def forward(self, embedded_t: Tensor, temb: Tensor) -> tuple[Tensor, Tensor]:
+        d = self.dim
+        mod = add(self.linear_2(self.linear_1(silu(embedded_t))), slice_tensor(temb, -1, 0, 2 * d))
+        return slice_tensor(mod, -1, 0, d), slice_tensor(mod, -1, d, 2 * d)
+
+
+class AnimaWindowOutput(nn.Model):
+    def __init__(self, config: TransformerConfig, bits: int) -> None:
+        self.norm = nn.LayerNorm(config.hidden_size, eps=1e-6, elementwise_affine=False)
+        self.proj_out = nn.Linear(config.hidden_size, config.patch_out_dim, bits=bits, bias=False)
+        self._configure_bindings()
+
+    def _configure_bindings(self) -> None:
+        self.set_checkpoint_bindings({"proj_out.weight": CheckpointBinding("core.proj_out.weight")})
+
+    def forward(self, hidden: Tensor, shift: Tensor, scale: Tensor) -> Tensor:
+        normed = self.norm(hidden)
         return self.proj_out(add(mul(normed, add(scale, 1.0)), shift))
 
 
-def build_transformer(
+def compose_transformer(
+    builder: GraphBuilder,
+    graph: tir.GraphBuilder,
     config: TransformerConfig,
     *,
-    image_size: tuple[int, int] = (512, 512),
-    max_position_size: tuple[int, int] | None = None,
-    context_length: int = 512,
-    bits: int = 8,
-    attention_bits: int | None = None,
-    ffn_bits: int | None = None,
-    stream_scale: float = DEFAULT_STREAM_SCALE,
-) -> ComponentGraph:
-    height, width = image_size
-    if min(height, width) <= 0 or height % 16 or width % 16 or context_length <= 0 or context_length % 64:
-        raise ValueError("Anima transformer requires 16-aligned image size and 64-aligned context_length")
-    max_pos_h, max_pos_w = image_size if max_position_size is None else max_position_size
-    post_h = height // 16
-    post_w = width // 16
-    image_tokens = post_h * post_w
-    max_position_h = max(max_pos_h // 16, post_h)
-    max_position_w = max(max_pos_w // 16, post_w)
+    image_tokens: tir.TensorHandle,
+    encoder_hidden_states: tir.TensorHandle,
+    timesteps_proj: tir.TensorHandle,
+    image_position_ids: tir.TensorHandle,
+    image_attention_mask: tir.TensorHandle,
+    active_tokens: tir.TensorHandle,
+    output_spec: tir.TensorSpec,
+    image_token_capacity: int,
+    max_position_size: tuple[int, int],
+    context_length: int,
+    window: int,
+    bits: int,
+    attention_bits: int,
+    ffn_bits: int,
+    stream_scale: float,
+) -> tir.TensorHandle:
+    """Register stages and wire the active-prefix windowed Anima DiT schedule."""
+    max_pos_h, max_pos_w = max_position_size
+    max_position_h = max(1, max_pos_h // 16)
+    max_position_w = max(1, max_pos_w // 16)
+    width = config.hidden_size
+    heads = config.num_attention_heads
+    head_dim = config.attention_head_dim
+    window_count = image_token_capacity // window
 
-    builder = GraphBuilder(bits)
-    entry = builder.stage(
-        TransformerEntry(
+    embedded_t, temb = graph.call(builder.stage(AnimaTimePrep(config, bits)), timesteps_proj, outputs=2)
+
+    state = graph.buffer(tir.TensorSpec((1, image_token_capacity, width)), name="hidden_workspace")
+    residual = graph.buffer(tir.TensorSpec((1, image_token_capacity, width)), name="residual_workspace")
+    cos_buf = graph.buffer(tir.TensorSpec((1, image_token_capacity, 1, head_dim)), name="rope_cos_workspace")
+    sin_buf = graph.buffer(tir.TensorSpec((1, image_token_capacity, 1, head_dim)), name="rope_sin_workspace")
+
+    rope_stage = builder.stage(
+        AnimaRopeStage(
             config,
-            image_tokens=image_tokens,
+            total_tokens=image_token_capacity,
             max_position_t=1,
             max_position_h=max_position_h,
             max_position_w=max_position_w,
-            bits=bits,
-            stream_scale=stream_scale,
         )
     )
-    blocks = builder.stage(
-        CosmosBlock(
-            config,
-            image_tokens=image_tokens,
-            text_tokens=context_length,
-            bits=bits,
-            attention_bits=attention_bits,
-            ffn_bits=ffn_bits,
-            stream_scale=stream_scale,
+    graph.call(
+        rope_stage,
+        image_position_ids,
+        outputs=(
+            graph.view(cos_buf, (1, image_token_capacity, 1, head_dim), axis=1, offset=0),
+            graph.view(sin_buf, (1, image_token_capacity, 1, head_dim), axis=1, offset=0),
         ),
-        "core.transformer_blocks",
-        indices=range(config.num_layers),
     )
-    output = builder.stage(CosmosOutput(config, bits))
 
-    inputs = {
-        "image_tokens": tir.TensorSpec((1, image_tokens, config.patch_in_dim)),
-        "encoder_hidden_states": tir.TensorSpec((1, context_length, config.text_embed_dim)),
-        "timesteps_proj": tir.TensorSpec((1, 1, config.hidden_size)),
-        "image_position_ids": tir.TensorSpec((1, image_tokens, 3), "int32"),
-        "image_attention_mask": tir.TensorSpec((1, 1, 1, image_tokens)),
-    }
-    graph = tir.GraphBuilder(inputs)
-    image_tokens_in, encoder_hidden_states, timesteps_proj, image_position_ids, image_attention_mask = graph.inputs
-    hidden, embedded_t, temb, cos, sin = graph.call(
-        entry, image_tokens_in, timesteps_proj, image_position_ids, outputs=5
+    entry_stage = builder.stage(AnimaImageWindowEntry(config, bits=bits, stream_scale=stream_scale))
+    graph.call(
+        entry_stage,
+        image_tokens,
+        outputs=(graph.view(state, (1, image_token_capacity, width), axis=1, offset=0),),
     )
-    with graph.loop(config.num_layers):
-        hidden = graph.call(
-            blocks,
-            hidden,
-            encoder_hidden_states,
-            embedded_t,
-            temb,
-            cos,
-            sin,
-            image_attention_mask,
-            outputs=(hidden,),
+
+    qkv_shape = (1, heads, image_token_capacity, head_dim)
+    qkv = tuple(
+        graph.buffer(spec, name=label, native=True)
+        for spec, label in zip(
+            qkv_workspace_specs(qkv_shape, kv_precision="hmfp8"), ("query", "key", "value"), strict=True
         )
-    output_sample = graph.call(output, hidden, embedded_t, temb, outputs=1)
-    program = graph.build({"output_sample": output_sample})
-
-    return builder.finish(
-        f"transformer_{context_length}_{width}x{height}",
-        "transformer",
-        program,
-        inputs,
-        {"output_sample": tir.TensorSpec((1, image_tokens, config.patch_out_dim))},
     )
+    context = graph.buffer(tir.TensorSpec(qkv_shape), name="context")
+    attn_tiles, attn_head_tile = preferred_static_attention_config(heads, head_dim, capacity=image_token_capacity)
+    attention = builder.stage(StaticAttentionStage(tiles=attn_tiles, head_tile=attn_head_tile), native_io=True)
+
+    def emit_layer(source: Any, target: Any, indices: Sequence[int], layer: Any) -> None:
+        setup_stage = builder.stage(
+            AnimaLayerSetup(config, context_length, bits=bits, attention_bits=attention_bits),
+            prefix="core.transformer_blocks",
+            indices=indices,
+        )
+        qkv_stage = builder.stage(
+            AnimaSelfWindowQKV(config, window, attention_bits), prefix="core.transformer_blocks", indices=indices
+        )
+        post_stage = builder.stage(
+            AnimaWindowPostCrossFFN(
+                config, window, attention_bits=attention_bits, ffn_bits=ffn_bits, stream_scale=stream_scale
+            ),
+            prefix="core.transformer_blocks",
+            indices=indices,
+        )
+        mod1, mod2, mod3, cross_k, cross_v = graph.call(
+            setup_stage, encoder_hidden_states, embedded_t, temb, outputs=5, layer=layer
+        )
+        with graph.loop(active_tokens, capacity=window_count, tile=window) as w_idx:
+            graph.call(
+                qkv_stage,
+                graph.view(source, (1, window, width), axis=1, index=w_idx),
+                mod1,
+                graph.view(cos_buf, (1, window, 1, head_dim), axis=1, index=w_idx),
+                graph.view(sin_buf, (1, window, 1, head_dim), axis=1, index=w_idx),
+                outputs=tuple(graph.view(buf, (1, heads, window, head_dim), axis=2, index=w_idx) for buf in qkv),
+                layer=layer,
+            )
+        graph.call(
+            attention,
+            *qkv,
+            image_attention_mask,
+            active_tokens,
+            outputs=(graph.view(context, qkv_shape),),
+            layer=layer,
+        )
+        with graph.loop(active_tokens, capacity=window_count, tile=window) as w_idx:
+            graph.call(
+                post_stage,
+                graph.view(source, (1, window, width), axis=1, index=w_idx),
+                graph.view(context, (1, heads, window, head_dim), axis=2, index=w_idx),
+                mod1,
+                mod2,
+                mod3,
+                cross_k,
+                cross_v,
+                outputs=(graph.view(target, (1, window, width), axis=1, index=w_idx),),
+                layer=layer,
+            )
+
+    hidden = append_ping_pong_layers(graph, (0, config.num_layers), state, residual, emit_layer)
+
+    out_shift, out_scale = graph.call(builder.stage(AnimaOutputMod(config, bits)), embedded_t, temb, outputs=2)
+    out_buf = graph.buffer(output_spec, name="output_sample")
+    out_stage = builder.stage(AnimaWindowOutput(config, bits))
+    with graph.loop(1) as layer:
+        with graph.loop(active_tokens, capacity=window_count, tile=window) as w_idx:
+            graph.call(
+                out_stage,
+                graph.view(hidden, (1, window, width), axis=1, index=w_idx),
+                out_shift,
+                out_scale,
+                outputs=(graph.view(out_buf, (1, window, config.patch_out_dim), axis=1, index=w_idx),),
+                layer=layer,
+            )
+
+    return out_buf

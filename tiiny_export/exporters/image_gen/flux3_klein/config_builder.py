@@ -1,11 +1,14 @@
-"""Publish the actual graph ABI and manifest-selected artifact paths."""
+"""Runtime config builder for FLUX 3 Image Klein."""
+
+from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from tiiny_export.exporters.common.component_spec import ArtifactRegistry
 from tiiny_export.exporters.common.craft.dynamic import (
-    has_dynamic_tokens_port,
+    dynamic_component_keys,
     load_graph_inputs,
     relpath_or_same,
     required_hmm,
@@ -18,6 +21,7 @@ from .specs import (
     REFERENCE_IMAGE_PIXELS,
     SPLIT_MODE_SLOTS,
     TEXT_LAYERS,
+    Flux3Config,
     declared_sizes,
     parse_size,
     token_count,
@@ -25,18 +29,18 @@ from .specs import (
 
 
 class Flux3ConfigBuilder:
-    def __init__(self, model_type: str, *, output_dir: str | None = None):
+    def __init__(self, model_type: str, *, output_dir: str | None = None) -> None:
         self.model_type = model_type
-        self.config = MODELS[model_type]
+        self.config: Flux3Config = MODELS[model_type]
         self.output_dir = output_dir
 
     def _path(self, path: str) -> str:
         return relpath_or_same(path, self.output_dir)
 
-    def _hmm(self, registry: ArtifactRegistry, component: str, key="__default__") -> str:
+    def _hmm(self, registry: ArtifactRegistry, component: str, key: Any = "__default__") -> str:
         return required_hmm(registry, component, key, self.output_dir)
 
-    def build(self, *, artifact_registry: ArtifactRegistry, model_name: str) -> dict:
+    def build(self, *, artifact_registry: ArtifactRegistry, model_name: str) -> dict[str, Any]:
         cfg = self.config
         root = Path(self.output_dir or ".")
 
@@ -47,47 +51,40 @@ class Flux3ConfigBuilder:
             "transformer_joint",
             "transformer_output",
         )
-        recorded = [tuple(sorted(artifact_registry.get_hmm_map(name))) for name in names]
-        dynamic = [
-            any(has_dynamic_tokens_port(artifact_registry, name, key, root) for key in keys)
-            for name, keys in zip(names, recorded, strict=True)
-        ]
-        if any(dynamic) and not all(dynamic):
-            raise RuntimeError("Mixed fixed/dynamic Flux3 DiT components; re-export all five transformer stages")
-        if all(dynamic):
-            if any(
-                not all(has_dynamic_tokens_port(artifact_registry, name, key, root) for key in keys)
-                for name, keys in zip(names, recorded, strict=True)
-            ):
-                raise RuntimeError("Mixed fixed/dynamic Flux3 DiT buckets; re-export the transformer group")
-            image, reference, text, joint, output = recorded
-            sizes = declared_sizes(cfg, image[-1])
-            cfg = replace(
-                cfg,
-                image_stream_tokens=image,
-                reference_stream_tokens=reference,
-                text_stream_tokens=text,
-                joint_tokens=joint,
-                output_tokens=output,
-                reference_tokens=reference[-1],
-                image_sizes=sizes,
-                experimental_image_sizes=tuple(size for size in sizes if size != "1024:1024"),
-            )
-        text_dynamic = has_dynamic_tokens_port(artifact_registry, "text_encoder", "__default__", root)
-        if text_dynamic:
-            ports = load_graph_inputs(artifact_registry, "text_encoder", "__default__", root) or {}
-            key, value = ports.get("key_cache"), ports.get("value_cache")
-            if (
-                key is None
-                or value is None
-                or key.get("dtype") != "float16"
-                or value.get("dtype") != "float16"
-                or key.get("shape") != value.get("shape")
-                or len(key.get("shape", [])) != 4
-                or key["shape"][0] != 1
-                or key["shape"][2] != cfg.text_tokens
-            ):
-                raise RuntimeError("Dynamic Flux3 text encoder requires matching FP16 KV cache ports")
+        recorded: list[tuple[int, ...]] = []
+        for name in names:
+            dyn_keys = dynamic_component_keys(artifact_registry, name, root)
+            if dyn_keys is None:
+                raise RuntimeError(f"Component {name!r} must expose dynamic 'active_tokens' port")
+            recorded.append(tuple(sorted(dyn_keys)))
+        image, reference, text, joint, output = recorded
+        sizes = declared_sizes(cfg, image[-1])
+        cfg = replace(
+            cfg,
+            image_stream_tokens=image,
+            reference_stream_tokens=reference,
+            text_stream_tokens=text,
+            joint_tokens=joint,
+            output_tokens=output,
+            reference_tokens=reference[-1],
+            image_sizes=sizes,
+            experimental_image_sizes=tuple(size for size in sizes if size != "1024:1024"),
+        )
+        if dynamic_component_keys(artifact_registry, "text_encoder", root) is None:
+            raise RuntimeError("Component 'text_encoder' must expose dynamic 'active_tokens' port")
+        ports = load_graph_inputs(artifact_registry, "text_encoder", "__default__", root) or {}
+        key, value = ports.get("key_cache"), ports.get("value_cache")
+        if (
+            key is None
+            or value is None
+            or key.get("dtype") != "float16"
+            or value.get("dtype") != "float16"
+            or key.get("shape") != value.get("shape")
+            or len(key.get("shape", [])) != 4
+            or key["shape"][0] != 1
+            or key["shape"][2] != cfg.text_tokens
+        ):
+            raise RuntimeError("Dynamic Flux3 text encoder requires matching FP16 KV cache ports")
         transformer_buckets = []
         for mode, reference_tokens in (("text_to_image", 0), ("image_edit", cfg.reference_tokens)):
             for size in cfg.image_sizes:
@@ -107,7 +104,7 @@ class Flux3ConfigBuilder:
                         output_hmm_path=self._hmm(artifact_registry, "transformer_output", capacity),
                     )
                 )
-        vae = dict(
+        vae: dict[str, Any] = dict(
             decoder_buckets=[
                 dict(
                     width=parse_size(size)[0],
@@ -140,11 +137,12 @@ class Flux3ConfigBuilder:
                 group_norm="per_tile",
                 tile_overlap_pixels={size: parse_size(size)[0] // 4 for size in cfg.decoder_sizes},
                 output_sizes=[dict(width=parse_size(size)[0], height=parse_size(size)[1]) for size in cfg.image_sizes],
+                runtime_tiling="overlap_blend_v1",
             )
         )
-        config = dict(
+        config: dict[str, Any] = dict(
             model_type=self.model_type,
-            abi_version=4,
+            abi_version=5,
             graph_io_dtype="float16",
             model_name=model_name,
             default_steps=16,
@@ -166,7 +164,8 @@ class Flux3ConfigBuilder:
                 output="scaled_projected_text",
                 projection_residual_scale=cfg.residual_scale,
                 uses_vision=False,
-                uses_kv_cache=False,
+                uses_kv_cache=True,
+                execution="masked_chunked_prefill_v1",
                 rope_theta=5000000,
                 head_dim=128,
                 padding_position_id=1,
@@ -209,6 +208,8 @@ class Flux3ConfigBuilder:
                     ),
                 ),
                 attention_mask=dict(format="additive", visible=0, masked=-65504, layout="B11K"),
+                execution="split",
+                max_output_pixels=cfg.image_stream_tokens[-1] * 256,
             ),
             scheduler=dict(type="flux3_flow_map", alpha=6.93, guidance=None, state_dtype="float32"),
             image_condition=dict(
@@ -218,73 +219,63 @@ class Flux3ConfigBuilder:
             ),
             prompt_upsampler=dict(required=True, included=False, accepts_full_scene_caption=True),
             vae=vae,
-            runtime=dict(source_config="source_model_config.json"),
+            runtime=dict(source_config="source_model_config.json", split_denoiser="SplitDenoiser"),
+            split_transformer=dict(
+                token_order=["image", "reference", "text"],
+                mode_slots=SPLIT_MODE_SLOTS,
+                modality_indices=dict(image=0, reference=1, text=2),
+                packing="valid_stream_rows_then_joint_tail_padding",
+                stream_outputs=["hidden_states", "shift", "scale", "gate", "time_vector"],
+                modulation_layout="B_mode_slots_hidden",
+                selector_layout="B_tokens_mode_slots",
+                execution="dynamic_prefix_v1",
+                buckets={
+                    "image": [
+                        dict(
+                            tokens=capacity,
+                            component="transformer_image_stream",
+                            hmm_path=self._hmm(artifact_registry, "transformer_image_stream", capacity),
+                        )
+                        for capacity in cfg.image_stream_tokens
+                    ],
+                    "reference": [
+                        dict(
+                            tokens=capacity,
+                            component="transformer_reference_stream",
+                            hmm_path=self._hmm(artifact_registry, "transformer_reference_stream", capacity),
+                        )
+                        for capacity in cfg.reference_stream_tokens
+                    ],
+                    "text": [
+                        dict(
+                            tokens=capacity,
+                            component="transformer_text_stream",
+                            hmm_path=self._hmm(artifact_registry, "transformer_text_stream", capacity),
+                        )
+                        for capacity in cfg.text_stream_tokens
+                    ],
+                    "joint": [
+                        dict(
+                            tokens=capacity,
+                            component="transformer_joint",
+                            hmm_path=self._hmm(artifact_registry, "transformer_joint", capacity),
+                        )
+                        for capacity in cfg.joint_tokens
+                    ],
+                    "output": [
+                        dict(
+                            tokens=capacity,
+                            component="transformer_output",
+                            hmm_path=self._hmm(artifact_registry, "transformer_output", capacity),
+                        )
+                        for capacity in cfg.output_tokens
+                    ],
+                },
+            ),
         )
-        config["transformer"]["execution"] = "split"
-        config["split_transformer"] = dict(
-            token_order=["image", "reference", "text"],
-            mode_slots=SPLIT_MODE_SLOTS,
-            modality_indices=dict(image=0, reference=1, text=2),
-            packing="valid_stream_rows_then_joint_tail_padding",
-            stream_outputs=["hidden_states", "shift", "scale", "gate", "time_vector"],
-            modulation_layout="B_mode_slots_hidden",
-            selector_layout="B_tokens_mode_slots",
-            buckets={
-                "image": [
-                    dict(
-                        tokens=capacity,
-                        component="transformer_image_stream",
-                        hmm_path=self._hmm(artifact_registry, "transformer_image_stream", capacity),
-                    )
-                    for capacity in cfg.image_stream_tokens
-                ],
-                "reference": [
-                    dict(
-                        tokens=capacity,
-                        component="transformer_reference_stream",
-                        hmm_path=self._hmm(artifact_registry, "transformer_reference_stream", capacity),
-                    )
-                    for capacity in cfg.reference_stream_tokens
-                ],
-                "text": [
-                    dict(
-                        tokens=capacity,
-                        component="transformer_text_stream",
-                        hmm_path=self._hmm(artifact_registry, "transformer_text_stream", capacity),
-                    )
-                    for capacity in cfg.text_stream_tokens
-                ],
-                "joint": [
-                    dict(
-                        tokens=capacity,
-                        component="transformer_joint",
-                        hmm_path=self._hmm(artifact_registry, "transformer_joint", capacity),
-                    )
-                    for capacity in cfg.joint_tokens
-                ],
-                "output": [
-                    dict(
-                        tokens=capacity,
-                        component="transformer_output",
-                        hmm_path=self._hmm(artifact_registry, "transformer_output", capacity),
-                    )
-                    for capacity in cfg.output_tokens
-                ],
-            },
-        )
-        config["runtime"]["split_denoiser"] = "SplitDenoiser"
-        if all(dynamic):
-            config["abi_version"] = 5
-            config["split_transformer"]["execution"] = "dynamic_prefix_v1"
-            # Capacities are read from registered graphs; older dynamic packages retain their budgets.
-            config["transformer"]["max_output_pixels"] = cfg.image_stream_tokens[-1] * 256
-            if cfg.image_stream_tokens[-1] >= IMAGE_CAPACITY:
-                config["transformer"]["max_output_side"] = max(max(parse_size(size)) for size in cfg.image_sizes)
-            if cfg.reference_stream_tokens[-1] >= REFERENCE_CAPACITY:
-                config["image_condition"]["per_image_max_pixels"] = REFERENCE_IMAGE_PIXELS
-            config["vae"]["runtime_tiling"] = "overlap_blend_v1"
-        if text_dynamic:
-            config["abi_version"] = 5
-            config["text_encoder"]["uses_kv_cache"] = True
-            config["text_encoder"]["execution"] = "masked_chunked_prefill_v1"
+        # Capacities are read from registered graphs; smaller dynamic packages retain their budgets.
+        if cfg.image_stream_tokens[-1] >= IMAGE_CAPACITY:
+            config["transformer"]["max_output_side"] = max(max(parse_size(size)) for size in cfg.image_sizes)
+        if cfg.reference_stream_tokens[-1] >= REFERENCE_CAPACITY:
+            config["image_condition"]["per_image_max_pixels"] = REFERENCE_IMAGE_PIXELS
         return config

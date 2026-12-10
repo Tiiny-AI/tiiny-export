@@ -1,3 +1,5 @@
+"""Export specifications for SenseNova U1 / U1.5."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -31,20 +33,8 @@ class SenseNovaExportConfig:
     noise_scale_max_value: float = 8.0
 
     @property
-    def max_text_sequence_length(self) -> int:
-        return self.max_text_tokens
-
-    @property
-    def prefix_cache_length(self) -> int:
-        return self.prefix_cache_tokens
-
-    @property
     def cache_capacity(self) -> int:
-        return self.prefix_cache_length
-
-    @property
-    def max_graph_context_length(self) -> int:
-        return self.cache_capacity + self.max_image_tokens
+        return self.prefix_cache_tokens
 
 
 RESOLUTIONS = (
@@ -65,7 +55,7 @@ RESOLUTIONS = (
 
 MODELS: dict[str, SenseNovaExportConfig] = {
     "sensenova_u1_8b_mot_infographic": SenseNovaExportConfig(
-        model_dir="SenseTime/SenseNova-U1-8B-MoT-Infographic",
+        model_dir="sensenova/SenseNova-U1-8B-MoT-Infographic",
         text_sequence_length=256,
         max_decode_tokens=4096,
         max_text_tokens=8192,
@@ -83,7 +73,7 @@ MODELS: dict[str, SenseNovaExportConfig] = {
         noise_scale_max_value=8.0,
     ),
     "sensenova_u1_5_8b_mot_sft": SenseNovaExportConfig(
-        model_dir="SenseTime/SenseNova-U1.5-8B-MoT-SFT",
+        model_dir="sensenova/SenseNova-U1.5-8B-MoT-SFT",
         text_sequence_length=256,
         max_decode_tokens=4096,
         max_text_tokens=8192,
@@ -108,15 +98,6 @@ MODELS: dict[str, SenseNovaExportConfig] = {
 }
 
 
-def image_token_count(cfg: SenseNovaExportConfig, width: int, height: int) -> int:
-    effective_patch = cfg.patch_size * cfg.merge_size
-    if cfg.use_pixel_head:
-        width, height = aligned_image_size(cfg, width, height)
-    elif width % effective_patch or height % effective_patch:
-        raise ValueError(f"SenseNova resolution must be divisible by {effective_patch}: {width}x{height}")
-    return (width // effective_patch) * (height // effective_patch)
-
-
 def aligned_image_size(cfg: SenseNovaExportConfig, width: int, height: int) -> tuple[int, int]:
     """Return the internal generation size aligned to the merged patch grid."""
     effective_patch = cfg.patch_size * cfg.merge_size
@@ -125,12 +106,6 @@ def aligned_image_size(cfg: SenseNovaExportConfig, width: int, height: int) -> t
     aligned_width = ((width + effective_patch - 1) // effective_patch) * effective_patch
     aligned_height = ((height + effective_patch - 1) // effective_patch) * effective_patch
     return aligned_width, aligned_height
-
-
-def aligned_image_token_count(cfg: SenseNovaExportConfig, width: int, height: int) -> int:
-    aligned_width, aligned_height = aligned_image_size(cfg, width, height)
-    effective_patch = cfg.patch_size * cfg.merge_size
-    return (aligned_width // effective_patch) * (aligned_height // effective_patch)
 
 
 def build_image_embedder_spec(*, vision_branch: str = "generation", name: str = "image_embedder") -> ComponentSpec:
@@ -144,10 +119,9 @@ def build_image_embedder_spec(*, vision_branch: str = "generation", name: str = 
     )
 
 
-def build_pixel_head_spec(cfg: SenseNovaExportConfig, *, int8: bool) -> ComponentSpec:
+def build_pixel_head_spec(cfg: SenseNovaExportConfig) -> ComponentSpec:
     from . import sensenova_pixel_head_cpu_export as _m
 
-    del int8
     effective_patch = cfg.patch_size * cfg.merge_size
     grid_heights = [
         aligned_image_size(cfg, width, height)[1] // effective_patch for width, height in cfg.resolutions

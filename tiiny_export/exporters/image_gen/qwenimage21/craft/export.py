@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 from pathlib import Path
 from typing import Any
@@ -10,9 +9,6 @@ from typing import Any
 import tiiny_ir as tir
 
 from tiiny_craft.weights.registry import BindingRegistry
-from tiiny_export.core.diagnostics import run_context
-from tiiny_export.core.io import write_json
-from tiiny_export.core.quantization import parse_quant_groups
 from tiiny_export.exporters.common.craft import (
     CraftExportPipeline,
     CraftGraphSpec,
@@ -305,52 +301,3 @@ def export_craft_bundle(
     """Build and materialize Qwen-Image 2.1's CraftBundle; the pipeline owns publication."""
     pipeline = QwenImage21CraftPipeline(model_dir=model_dir, model_name=model_name, **options)
     return pipeline.export_bundle(output_dir=output_dir, cache_dir=cache_dir, debug_dir=debug_dir)
-
-
-def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("mlir", "compile"))
-    parser.add_argument("--model-dir", required=True)
-    parser.add_argument("--output-dir", required=True)
-    parser.add_argument("--model-name")
-    parser.add_argument("--cache-dir")
-    parser.add_argument("--components", choices=COMPONENTS, nargs="+", default=COMPONENTS)
-    parser.add_argument("--int8", action="store_true")
-    parser.add_argument("--quant-groups", type=parse_quant_groups)
-    parser.add_argument("--emit-ir", choices=("auto", "always", "never"), default="auto")
-    parser.add_argument("--max-concurrent", type=int, default=2, help="Maximum independent graph compiler processes")
-    args = vars(parser.parse_args(argv))
-    action = args.pop("action")
-    output_dir = Path(args.pop("output_dir"))
-    cache_dir = args.pop("cache_dir") or str(output_dir / "cache")
-    limit = args.pop("max_concurrent")
-    emit_ir = args.pop("emit_ir")
-    if limit < 0:
-        parser.error("--max-concurrent must be nonnegative")
-    args["model_name"] = args["model_name"] or Path(args["model_dir"]).resolve().name
-    args["components"] = tuple(args["components"])
-    args["weight_options"] = quantization_options(
-        int8=args.pop("int8"),
-        quant_groups=args.pop("quant_groups"),
-    )
-    pipeline = QwenImage21CraftPipeline(**args)
-    with run_context(output_dir, {"action": action, "cache_dir": cache_dir, **args}, max_concurrent=limit):
-        if action == "mlir":
-            document = pipeline.export_mlir(output_dir)
-            print(f"Exported {len(document['graphs'])} graphs to {output_dir}", flush=True)
-            return
-        _, compiled, _ = pipeline.compile(
-            cache_dir=cache_dir,
-            debug_dir=output_dir / "ir",
-            max_concurrent=limit,
-            emit_ir=emit_ir,
-        )
-        write_json(
-            output_dir / "compile.json",
-            {"graphs": [{"name": graph.name, "report": graph.report} for graph in compiled]},
-        )
-        print(f"Compiled {len(compiled)} graphs to {output_dir}", flush=True)
-
-
-if __name__ == "__main__":
-    main()

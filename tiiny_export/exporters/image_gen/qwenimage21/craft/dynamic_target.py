@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
-
 import tiiny_ir as tir
 
 from tiiny_craft import (
@@ -27,6 +25,7 @@ from tiiny_export.exporters.common.craft.graph import (
     interleaved_to_half_rotate_proj,
 )
 from tiiny_export.exporters.common.craft.schedule import CopyHidden, copy_windowed_prefix
+
 from .transformer import (
     CachePorts,
     Conditioning,
@@ -247,12 +246,9 @@ def compose_dynamic_target(
         indices=range(config.num_layers),
     )
     prep_q_stage = builder.stage(TargetWindowPrepQ(config, window))
-    attn_stage = replace(
-        builder.stage(
-            TargetWindowCachedAttention(config, window=window),
-            layer_ports=cache_ports(config, prefix_capacity),
-        ),
-        codegen_backend="cpp-v2",
+    attn_stage = builder.stage(
+        TargetWindowCachedAttention(config, window=window),
+        layer_ports=cache_ports(config, prefix_capacity),
         native_io=True,
     )
     post_stage = builder.stage(

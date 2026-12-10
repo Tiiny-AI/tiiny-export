@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import tiiny_ir as tir
 
@@ -12,7 +13,6 @@ from tiiny_craft import (
     DepthToSpace,
     QuantizationPolicy,
     Resize2d,
-    Slice,
     SpaceToDepth,
     Tensor,
     TensorTransform,
@@ -26,12 +26,13 @@ from tiiny_craft import (
     rsqrt,
     shape,
     silu,
+    slice_tensor,
     softmax,
     sqrt,
     sub,
     transpose,
 )
-from tiiny_export.exporters.common.craft.graph import ComponentGraph, GraphBuilder
+from tiiny_export.exporters.common.craft.graph import GraphBuilder
 
 
 @dataclass(frozen=True)
@@ -48,7 +49,7 @@ class VAEConfig:
     use_quant_conv: bool = True
 
     @classmethod
-    def from_dict(cls, config: dict) -> VAEConfig:
+    def from_dict(cls, config: dict[str, Any]) -> VAEConfig:
         if config.get("act_fn", "silu") != "silu" or not config.get("mid_block_add_attention", True):
             raise ValueError("Flux.2 VAE requires SiLU and mid-block attention")
         values = {name: config[name] for name in cls.__dataclass_fields__ if name in config}
@@ -85,6 +86,21 @@ class VAEConfig:
         return 2 ** (len(self.block_out_channels) - 1)
 
 
+def _configure_vae_bindings(model: nn.Model, prefixes: dict[str, str], packed: int) -> None:
+    bindings: dict[str, CheckpointBinding] = {
+        "bn_mean": CheckpointBinding("bn.running_mean", (TensorTransform("reshape", (1, packed, 1, 1)),)),
+        "bn_var": CheckpointBinding("bn.running_var", (TensorTransform("reshape", (1, packed, 1, 1)),)),
+    }
+    attention_outputs = {"to_out.weight": "to_out.0.weight", "to_out.bias": "to_out.0.bias"}
+    for name, prefix in prefixes.items():
+        for parameter in getattr(model, name).named_parameters():
+            source = (
+                attention_outputs.get(parameter.name, parameter.name) if name == "mid_attention" else parameter.name
+            )
+            bindings[f"{name}.{parameter.name}"] = CheckpointBinding(f"{prefix}.{source}")
+    model.set_checkpoint_bindings(bindings)
+
+
 class VAEResnet(nn.Module):
     def __init__(self, inputs: int, outputs: int, groups: int, bits: int) -> None:
         self.norm1 = nn.GroupNorm(groups, inputs, eps=1e-6)
@@ -108,8 +124,14 @@ class VAEAttention(nn.Module):
         self.to_k = nn.Linear(channels, channels, bits=bits)
         self.to_v = nn.Linear(channels, channels, bits=bits)
         self.to_out = nn.Linear(channels, channels, bits=bits)
+        self._configure_bindings()
+
+    def _configure_bindings(self) -> None:
         self.set_checkpoint_bindings(
-            {"to_out.weight": CheckpointBinding("to_out.0.weight"), "to_out.bias": CheckpointBinding("to_out.0.bias")}
+            {
+                "to_out.weight": CheckpointBinding("to_out.0.weight"),
+                "to_out.bias": CheckpointBinding("to_out.0.bias"),
+            }
         )
 
     def forward(self, hidden: Tensor) -> Tensor:
@@ -128,11 +150,12 @@ class VAEAttention(nn.Module):
 
 
 class FluxVAEDecoder(nn.Model):
-    def __init__(self, config: VAEConfig, bits: int) -> None:
+    def __init__(self, config: VAEConfig, tile_size: tuple[int, int], bits: int) -> None:
         self.batch_norm_eps = config.batch_norm_eps
         packed = config.packed_latent_channels
         precision = QuantizationPolicy(weights=WeightQuantization(bits=bits))
 
+        self.unpatchify = DepthToSpace(2, mode="CRD")
         self.bn_mean = nn.Parameter((1, packed, 1, 1))
         self.bn_var = nn.Parameter((1, packed, 1, 1))
         self.post_quant_conv = (
@@ -152,7 +175,10 @@ class FluxVAEDecoder(nn.Model):
             "mid_attention": "decoder.mid_block.attentions.0",
             "mid_resnet1": "decoder.mid_block.resnets.1",
         }
+        cur_h = tile_size[0] // config.spatial_scale
+        cur_w = tile_size[1] // config.spatial_scale
         self.up_names: list[tuple[tuple[str, ...], str | None]] = []
+        self.up_resizes: dict[str, Resize2d] = {}
         for block, outputs in enumerate(reversed(config.block_out_channels)):
             names = []
             for layer in range(config.layers_per_block + 1):
@@ -163,7 +189,10 @@ class FluxVAEDecoder(nn.Model):
                 channels = outputs
             upsample = None
             if block < len(config.block_out_channels) - 1:
+                cur_h *= 2
+                cur_w *= 2
                 upsample = f"up_{block}_conv"
+                self.up_resizes[upsample] = Resize2d(size=(cur_h, cur_w), mode="nearest")
                 setattr(self, upsample, nn.Conv2d(channels, channels, 3, padding=1, precision=precision))
                 prefixes[upsample] = f"decoder.up_blocks.{block}.upsamplers.0.conv"
             self.up_names.append((tuple(names), upsample))
@@ -171,24 +200,12 @@ class FluxVAEDecoder(nn.Model):
         self.conv_out = nn.Conv2d(channels, config.out_channels, 3, padding=1, precision=precision)
         prefixes["conv_norm_out"] = "decoder.conv_norm_out"
         prefixes["conv_out"] = "decoder.conv_out"
-
-        bindings: dict[str, CheckpointBinding] = {
-            "bn_mean": CheckpointBinding("bn.running_mean", (TensorTransform("reshape", (1, packed, 1, 1)),)),
-            "bn_var": CheckpointBinding("bn.running_var", (TensorTransform("reshape", (1, packed, 1, 1)),)),
-        }
-        attention_outputs = {"to_out.weight": "to_out.0.weight", "to_out.bias": "to_out.0.bias"}
-        for name, prefix in prefixes.items():
-            for parameter in getattr(self, name).named_parameters():
-                source = (
-                    attention_outputs.get(parameter.name, parameter.name) if name == "mid_attention" else parameter.name
-                )
-                bindings[f"{name}.{parameter.name}"] = CheckpointBinding(f"{prefix}.{source}")
-        self.set_checkpoint_bindings(bindings)
+        _configure_vae_bindings(self, prefixes, packed)
 
     def forward(self, latent_sample: Tensor) -> Tensor:
         std = sqrt(add(self.bn_var.value(), self.batch_norm_eps))
         latents = add(mul(latent_sample, std), self.bn_mean.value())
-        latents = DepthToSpace(2, mode="CRD")(latents)
+        latents = self.unpatchify(latents)
         if self.post_quant_conv is not None:
             latents = self.post_quant_conv(latents)
         hidden = self.mid_resnet0(self.conv_in(latents))
@@ -197,8 +214,7 @@ class FluxVAEDecoder(nn.Model):
             for name in names:
                 hidden = getattr(self, name)(hidden)
             if upsample is not None:
-                height, width = shape(hidden)[-2:]
-                hidden = getattr(self, upsample)(Resize2d(size=(height * 2, width * 2), mode="nearest")(hidden))
+                hidden = getattr(self, upsample)(self.up_resizes[upsample](hidden))
         return self.conv_out(silu(self.conv_norm_out(hidden)))
 
 
@@ -209,6 +225,7 @@ class FluxVAEEncoder(nn.Model):
         packed = config.packed_latent_channels
         precision = QuantizationPolicy(weights=WeightQuantization(bits=bits))
 
+        self.patchify = SpaceToDepth(2, mode="CRD")
         self.bn_mean = nn.Parameter((1, packed, 1, 1))
         self.bn_var = nn.Parameter((1, packed, 1, 1))
 
@@ -250,19 +267,7 @@ class FluxVAEEncoder(nn.Model):
                 "conv_out": "encoder.conv_out",
             }
         )
-
-        bindings: dict[str, CheckpointBinding] = {
-            "bn_mean": CheckpointBinding("bn.running_mean", (TensorTransform("reshape", (1, packed, 1, 1)),)),
-            "bn_var": CheckpointBinding("bn.running_var", (TensorTransform("reshape", (1, packed, 1, 1)),)),
-        }
-        attention_outputs = {"to_out.weight": "to_out.0.weight", "to_out.bias": "to_out.0.bias"}
-        for name, prefix in prefixes.items():
-            for parameter in getattr(self, name).named_parameters():
-                source = (
-                    attention_outputs.get(parameter.name, parameter.name) if name == "mid_attention" else parameter.name
-                )
-                bindings[f"{name}.{parameter.name}"] = CheckpointBinding(f"{prefix}.{source}")
-        self.set_checkpoint_bindings(bindings)
+        _configure_vae_bindings(self, prefixes, packed)
 
     def forward(self, image: Tensor) -> Tensor:
         hidden = self.conv_in(image)
@@ -275,51 +280,34 @@ class FluxVAEEncoder(nn.Model):
         moments = self.conv_out(silu(self.conv_norm_out(hidden)))
         if self.quant_conv is not None:
             moments = self.quant_conv(moments)
-        mean = Slice(1, 0, self.latent_channels)(moments)
-        packed = SpaceToDepth(2, mode="CRD")(mean)
+        mean = slice_tensor(moments, 1, 0, self.latent_channels)
+        packed = self.patchify(mean)
         inv_std = rsqrt(add(self.bn_var.value(), self.batch_norm_eps))
         return mul(sub(packed, self.bn_mean.value()), inv_std)
 
 
-def build_vae_decoder(config: VAEConfig, *, tile_size: tuple[int, int] = (512, 512), bits: int = 8) -> ComponentGraph:
-    height, width = tile_size
-    packed_scale = config.spatial_scale * 2
-    if min(height, width) <= 0 or height % packed_scale or width % packed_scale:
-        raise ValueError("Flux.2 VAE tile dimensions must be positive multiples of 16")
-    builder = GraphBuilder(bits)
-    decode = builder.stage(FluxVAEDecoder(config, bits))
-    latent = tir.TensorSpec((1, config.packed_latent_channels, height // packed_scale, width // packed_scale))
-    graph = tir.GraphBuilder({"latent_sample": latent})
-    (lat,) = graph.inputs
-    program = graph.build({"sample": graph.call(decode, lat, outputs=1)})
-    return builder.finish(
-        f"vae_{width}x{height}",
-        "vae",
-        program,
-        {"latent_sample": latent},
-        {"sample": tir.TensorSpec((1, config.out_channels, height, width))},
-    )
+def compose_vae_decoder(
+    builder: GraphBuilder,
+    graph: tir.GraphBuilder,
+    config: VAEConfig,
+    *,
+    latent_sample: tir.TensorHandle,
+    tile_size: tuple[int, int],
+    bits: int,
+) -> tir.TensorHandle:
+    """Register and wire the single-tile Flux.2 VAE decoder stage."""
+    decode = builder.stage(FluxVAEDecoder(config, tile_size, bits))
+    return graph.call(decode, latent_sample, outputs=1)
 
 
-def build_vae_encoder(config: VAEConfig, *, tile_size: tuple[int, int] = (512, 512), bits: int = 8) -> ComponentGraph:
-    height, width = tile_size
-    packed_scale = config.spatial_scale * 2
-    if min(height, width) <= 0 or height % packed_scale or width % packed_scale:
-        raise ValueError("Flux.2 VAE tile dimensions must be positive multiples of 16")
-    builder = GraphBuilder(bits)
+def compose_vae_encoder(
+    builder: GraphBuilder,
+    graph: tir.GraphBuilder,
+    config: VAEConfig,
+    *,
+    image: tir.TensorHandle,
+    bits: int,
+) -> tir.TensorHandle:
+    """Register and wire the single-tile Flux.2 VAE encoder stage."""
     encode = builder.stage(FluxVAEEncoder(config, bits))
-    image = tir.TensorSpec((1, config.in_channels, height, width))
-    graph = tir.GraphBuilder({"input": image})
-    (img,) = graph.inputs
-    program = graph.build({"latent_sample": graph.call(encode, img, outputs=1)})
-    return builder.finish(
-        f"vae_encoder_{width}x{height}",
-        "vae_encoder",
-        program,
-        {"input": image},
-        {
-            "latent_sample": tir.TensorSpec(
-                (1, config.packed_latent_channels, height // packed_scale, width // packed_scale)
-            )
-        },
-    )
+    return graph.call(encode, image, outputs=1)

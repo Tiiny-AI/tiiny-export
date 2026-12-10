@@ -1,10 +1,12 @@
+"""Runtime config builder for SenseNova U1 / U1.5."""
+
 from __future__ import annotations
 
-import os
 from pathlib import Path
+from typing import Any
 
 from tiiny_export.exporters.common.component_spec import ArtifactRegistry
-from tiiny_export.exporters.common.craft.dynamic import dynamic_component_keys
+from tiiny_export.exporters.common.craft.dynamic import dynamic_component_keys, relpath_or_same
 from tiiny_export.exporters.image_gen.sensenova.specs import MODELS, SenseNovaExportConfig
 
 
@@ -15,18 +17,16 @@ class SenseNovaConfigBuilder:
         self._output_dir = output_dir
 
     def _config_path(self, path: str) -> str:
-        if self._output_dir and os.path.isabs(path):
-            return os.path.relpath(path, self._output_dir)
-        return path
+        return relpath_or_same(path, self._output_dir)
 
-    def build(self, *, artifact_registry: ArtifactRegistry, model_name: str) -> dict:
+    def build(self, *, artifact_registry: ArtifactRegistry, model_name: str) -> dict[str, Any]:
         cfg = self._cfg
 
-        def graph(component: str, key="__default__") -> str:
+        def graph(component: str, key: Any = "__default__") -> str:
             path = artifact_registry.get_hmm(component, key)
             if not path:
                 raise RuntimeError(f"Missing SenseNova {component}/{key} HMM")
-            if "_cachewrite" in os.path.basename(path):
+            if "_cachewrite" in Path(path).name:
                 raise RuntimeError("SenseNova target requires read-only KVCache graphs")
             return self._config_path(path)
 
@@ -34,7 +34,7 @@ class SenseNovaConfigBuilder:
             path = artifact_registry.get_onnx(component, "__default__")
             if not path:
                 raise RuntimeError(f"Missing SenseNova {component} CPU ONNX")
-            return os.path.basename(path)
+            return Path(path).name
 
         target = "image_llm_core" if cfg.use_pixel_head else "denoiser"
         packages = artifact_registry.get_weight_manifests(
@@ -45,7 +45,7 @@ class SenseNovaConfigBuilder:
         manifests = {"unified_model": next(iter(packages.values()))}
         if not manifests:
             raise RuntimeError("SenseNova requires extracted shared weights")
-        config = {
+        config: dict[str, Any] = {
             "model_type": self._model_type,
             "model_name": model_name,
             "default_steps": cfg.default_steps,
@@ -97,41 +97,20 @@ class SenseNovaConfigBuilder:
             "noise_scale_max_value": cfg.noise_scale_max_value,
         }
         dyn_keys = dynamic_component_keys(artifact_registry, target, Path(self._output_dir or "."))
+        if dyn_keys is None:
+            raise RuntimeError(f"Component {target!r} must expose dynamic 'active_tokens' port")
         if cfg.use_pixel_head:
             config["pixel_head_onnx_path"] = cpu("pixel_head")
-            if dyn_keys is not None:
-                config["image_llm_core_buckets"] = [
-                    {
-                        "tokens": int(capacity),
-                        "hmm_path": graph("image_llm_core", capacity),
-                        "dynamic_tokens": True,
-                        "active_tokens_input": "active_tokens",
-                        "window_tokens": 512,
-                    }
-                    for capacity in sorted(int(k) for k in dyn_keys)
-                ]
-                config["image"]["max_tokens"] = max(int(k) for k in dyn_keys)
-            else:
-                config["image_llm_core_buckets"] = [
-                    {"tokens": capacity, "hmm_path": graph("image_llm_core", capacity)}
-                    for capacity in cfg.image_llm_buckets
-                ]
-        else:
-            if dyn_keys is not None:
-                config["denoiser_buckets"] = [
-                    {
-                        "tokens": int(capacity),
-                        "hmm_path": graph("denoiser", capacity),
-                        "dynamic_tokens": True,
-                        "active_tokens_input": "active_tokens",
-                        "window_tokens": 512,
-                    }
-                    for capacity in sorted(int(k) for k in dyn_keys)
-                ]
-                config["image"]["max_tokens"] = max(int(k) for k in dyn_keys)
-            else:
-                config["denoiser_buckets"] = [
-                    {"tokens": capacity, "hmm_path": graph("denoiser", capacity)}
-                    for capacity in cfg.image_token_buckets
-                ]
+        buckets_key = "image_llm_core_buckets" if cfg.use_pixel_head else "denoiser_buckets"
+        config[buckets_key] = [
+            {
+                "tokens": int(capacity),
+                "hmm_path": graph(target, capacity),
+                "dynamic_tokens": True,
+                "active_tokens_input": "active_tokens",
+                "window_tokens": 512,
+            }
+            for capacity in sorted(int(k) for k in dyn_keys)
+        ]
+        config["image"]["max_tokens"] = max(int(k) for k in dyn_keys)
         return config

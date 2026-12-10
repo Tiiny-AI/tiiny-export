@@ -1,12 +1,15 @@
+"""Component-pipeline exporter for Flux.2."""
+
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
+from typing import Any
 
 from tiiny_export.core.postprocess import copy_tokenizer_files
 from tiiny_export.exporters.common.component_pipeline import BaseComponentPipelineExporter
-from tiiny_export.exporters.common.component_spec import ArtifactRegistry, ComponentSpec
+from tiiny_export.exporters.common.component_spec import ArtifactRegistry, ComponentSpec, CraftBuildGroup
 from tiiny_export.exporters.image_gen.flux.config_builder import FluxConfigBuilder
 from tiiny_export.exporters.image_gen.flux.specs import MODELS
 
@@ -31,7 +34,7 @@ class FluxExporter(BaseComponentPipelineExporter):
         model_dir: str | None = None,
         int8: bool = False,
         quant_groups: dict | None = None,
-        **_kwargs,
+        **_kwargs: Any,
     ) -> None:
         self.config = MODELS[model_type]
         self.model_type = model_type
@@ -54,7 +57,7 @@ class FluxExporter(BaseComponentPipelineExporter):
 
         return build_component_specs(self.config)
 
-    def _build_craft_groups(self):
+    def _build_craft_groups(self) -> list[CraftBuildGroup]:
         from .craft.specs import build_groups
 
         return build_groups(
@@ -81,7 +84,7 @@ class FluxExporter(BaseComponentPipelineExporter):
                 os.path.join(self.hmm_target_dir, component),
             )
 
-    def _build_config(self, registry: ArtifactRegistry) -> dict:
+    def _build_config(self, registry: ArtifactRegistry) -> dict[str, Any]:
         return FluxConfigBuilder(
             self.model_type,
             output_dir=self.hmm_target_dir,
@@ -90,12 +93,12 @@ class FluxExporter(BaseComponentPipelineExporter):
             model_name=self.model_name,
         )
 
-    def _pipeline_title(self) -> str:
-        return f"ImageGen: {self.model_type}"
-
     def _build_model_post_steps(self) -> list[Callable[[], None]]:
         return [self._copy_tokenizer]
 
+    def _pipeline_title(self) -> str:
+        return f"ImageGen: {self.model_type}"
 
-def create_exporter(model_type: str, **kwargs) -> FluxExporter:
+
+def create_exporter(model_type: str, **kwargs: Any) -> FluxExporter:
     return FluxExporter(model_type, **kwargs)

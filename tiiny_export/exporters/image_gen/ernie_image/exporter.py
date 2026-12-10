@@ -1,3 +1,5 @@
+"""Component-pipeline exporter for ERNIE Image."""
+
 from __future__ import annotations
 
 import os

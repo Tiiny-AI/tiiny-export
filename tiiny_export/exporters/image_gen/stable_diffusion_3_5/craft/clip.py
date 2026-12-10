@@ -1,8 +1,9 @@
-"""SD3.5 CLIP-L and CLIP-G text encoder Craft graphs."""
+"""SD3.5 CLIP-L and CLIP-G text encoder Craft layers and composer."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import tiiny_ir as tir
@@ -24,7 +25,7 @@ from tiiny_craft import (
     softmax,
     transpose,
 )
-from tiiny_export.exporters.common.craft.graph import FP16_MASK_FLOOR, ComponentGraph, GraphBuilder
+from tiiny_export.exporters.common.craft.graph import FP16_MASK_FLOOR, GraphBuilder
 
 
 @dataclass(frozen=True)
@@ -44,7 +45,7 @@ class CLIPConfig:
         return self.hidden_size // self.num_attention_heads
 
     @classmethod
-    def from_dict(cls, config: dict) -> CLIPConfig:
+    def from_dict(cls, config: dict[str, Any]) -> CLIPConfig:
         values = {name: config[name] for name in cls.__dataclass_fields__ if name in config}
         return cls(**values)
 
@@ -154,6 +155,9 @@ class CLIPHead(nn.Model):
     def __init__(self, config: CLIPConfig, bits: int) -> None:
         self.final_layer_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps, force_fp32=True)
         self.text_projection = nn.Linear(config.hidden_size, config.projection_dim, bits=bits, bias=False)
+        self._configure_bindings()
+
+    def _configure_bindings(self) -> None:
         self.set_checkpoint_bindings(
             {
                 "final_layer_norm.weight": CheckpointBinding("text_model.final_layer_norm.weight"),
@@ -168,21 +172,25 @@ class CLIPHead(nn.Model):
         return self.text_projection(pooled)
 
 
-def build_clip(
+def compose_clip(
+    builder: GraphBuilder,
+    graph: tir.GraphBuilder,
     config: CLIPConfig,
     *,
-    component: str,
-    sequence_length: int = 77,
-    bits: int = 8,
+    inputs_embeds: tir.TensorHandle,
+    pooling_mask: tir.TensorHandle,
+    sequence_length: int,
+    bits: int,
     attention_bits: int | None = None,
     ffn_bits: int | None = None,
-) -> ComponentGraph:
-    if sequence_length <= 0 or sequence_length > config.max_position_embeddings:
-        raise ValueError("CLIP sequence_length must be within max_position_embeddings")
-    builder = GraphBuilder(bits)
+) -> tuple[tir.TensorHandle, tir.TensorHandle]:
+    """Register stages and wire the SD3.5 CLIP text encoder loop."""
     entry = builder.stage(CLIPEntry(config, sequence_length))
-    layer_model = CLIPLayer(config, sequence_length, bits, attention_bits=attention_bits, ffn_bits=ffn_bits)
-    prefix_layers = builder.stage(layer_model, "text_model.encoder.layers", indices=range(config.num_hidden_layers - 1))
+    prefix_layers = builder.stage(
+        CLIPLayer(config, sequence_length, bits, attention_bits=attention_bits, ffn_bits=ffn_bits),
+        "text_model.encoder.layers",
+        indices=range(config.num_hidden_layers - 1),
+    )
     last_layer = builder.stage(
         CLIPLayer(config, sequence_length, bits, attention_bits=attention_bits, ffn_bits=ffn_bits),
         "text_model.encoder.layers",
@@ -190,27 +198,10 @@ def build_clip(
     )
     head = builder.stage(CLIPHead(config, bits))
 
-    inputs = {
-        "inputs_embeds": tir.TensorSpec((1, sequence_length, config.hidden_size)),
-        "pooling_mask": tir.TensorSpec((1, sequence_length, 1)),
-    }
-    graph = tir.GraphBuilder(inputs)
-    inputs_embeds, pooling_mask = graph.inputs
     hidden = graph.call(entry, inputs_embeds, outputs=1)
     with graph.loop(config.num_hidden_layers - 1):
         hidden = graph.call(prefix_layers, hidden, outputs=(hidden,))
     penultimate = hidden
     final_hidden = graph.call(last_layer, penultimate, outputs=1)
     pooled = graph.call(head, final_hidden, pooling_mask, outputs=1)
-    program = graph.build({"prompt_embeds": penultimate, "pooled_prompt_embeds": pooled})
-
-    return builder.finish(
-        f"{component}_seq{sequence_length}",
-        component,
-        program,
-        inputs,
-        {
-            "prompt_embeds": tir.TensorSpec((1, sequence_length, config.hidden_size)),
-            "pooled_prompt_embeds": tir.TensorSpec((1, config.projection_dim)),
-        },
-    )
+    return penultimate, pooled

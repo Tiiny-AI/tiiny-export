@@ -258,8 +258,8 @@ def text_mrope_inputs(input_ids, embedding_rows, text_config, capacity):
 
     embeds = np.zeros((1, capacity, hidden), dtype=np.float16)
     embeds[0, :active] = np.asarray(embedding_rows, dtype=np.float16)
-    mask = np.full((1, 1, 1, capacity), FP16_MIN, dtype=np.float16)
-    mask[..., :active] = 0
+    mask = np.zeros((1, 1, 1, capacity), dtype=np.float16)
+    mask[..., :active] = np.float16(1.0)
     zeros = np.zeros_like(embeds)
     return {
         "inputs_embeds": embeds,

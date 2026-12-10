@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import tiiny_ir as tir
 
@@ -26,7 +27,7 @@ from tiiny_craft import (
     sqrt,
     transpose,
 )
-from tiiny_export.exporters.common.craft.graph import ComponentGraph, GraphBuilder
+from tiiny_export.exporters.common.craft.graph import GraphBuilder
 
 
 @dataclass(frozen=True)
@@ -42,7 +43,7 @@ class VAEConfig:
     use_post_quant_conv: bool = True
 
     @classmethod
-    def from_dict(cls, config: dict) -> VAEConfig:
+    def from_dict(cls, config: dict[str, Any]) -> VAEConfig:
         if config.get("act_fn", "silu") != "silu" or not config.get("mid_block_add_attention", True):
             raise ValueError("MOSS Image VAE requires SiLU and mid-block attention")
         channels = config.get("decoder_block_out_channels") or config.get("block_out_channels")
@@ -97,18 +98,23 @@ class VAEAttention(nn.Module):
         self.to_k = nn.Linear(channels, channels, bits=bits)
         self.to_v = nn.Linear(channels, channels, bits=bits)
         self.to_out = nn.Linear(channels, channels, bits=bits)
+        self._configure_bindings()
+
+    def _configure_bindings(self) -> None:
         self.set_checkpoint_bindings(
-            {"to_out.weight": CheckpointBinding("to_out.0.weight"), "to_out.bias": CheckpointBinding("to_out.0.bias")}
+            {
+                "to_out.weight": CheckpointBinding("to_out.0.weight"),
+                "to_out.bias": CheckpointBinding("to_out.0.bias"),
+            }
         )
 
     def forward(self, hidden: Tensor) -> Tensor:
         batch, channels, height, width = shape(hidden)
-        normalized = reshape(transpose(self.group_norm(hidden), (0, 2, 3, 1)), (batch, height * width, channels))
+        normed = transpose(self.group_norm(hidden), (0, 2, 3, 1))
+        normalized = reshape(normed, (batch, height * width, channels))
         query = mul(reshape(self.to_q(normalized), (batch, 1, height * width, channels)), channels**-0.25)
-        key = mul(
-            transpose(reshape(self.to_k(normalized), (batch, 1, height * width, channels)), (0, 1, 3, 2)),
-            channels**-0.25,
-        )
+        key_proj = transpose(reshape(self.to_k(normalized), (batch, 1, height * width, channels)), (0, 1, 3, 2))
+        key = mul(key_proj, channels**-0.25)
         value = reshape(self.to_v(normalized), (batch, 1, height * width, channels))
         qk_prec = HMFP(8, 8) if channels % 64 == 0 else None
         pv_prec = HMFP(8, 8) if (height * width) % 64 == 0 else None
@@ -119,13 +125,14 @@ class VAEAttention(nn.Module):
 
 
 class MOSSVAEDecoder(nn.Model):
-    def __init__(self, config: VAEConfig, bits: int) -> None:
+    def __init__(self, config: VAEConfig, tile_size: tuple[int, int], bits: int) -> None:
         self.batch_norm_eps = config.batch_norm_eps
         packed = config.packed_latent_channels
         precision = QuantizationPolicy(weights=WeightQuantization(bits=bits))
 
         self.bn_mean = nn.Parameter((1, packed, 1, 1))
         self.bn_var = nn.Parameter((1, packed, 1, 1))
+        self.unpatchify = DepthToSpace(2, mode="CRD")
         self.post_quant_conv = (
             nn.Conv2d(config.latent_channels, config.latent_channels, 1, precision=precision)
             if config.use_post_quant_conv
@@ -143,26 +150,36 @@ class MOSSVAEDecoder(nn.Model):
             "mid_attention": "decoder.mid_block.attentions.0",
             "mid_resnet1": "decoder.mid_block.resnets.1",
         }
-        self.up_names: list[tuple[tuple[str, ...], str | None]] = []
+        cur_h = tile_size[0] // config.spatial_scale
+        cur_w = tile_size[1] // config.spatial_scale
+        self._up_blocks: list[tuple[tuple[VAEResnet, ...], nn.Conv2d | None, Resize2d | None]] = []
         for block, outputs in enumerate(reversed(config.decoder_block_out_channels)):
-            names = []
+            resnets: list[VAEResnet] = []
             for layer in range(config.layers_per_block + 1):
                 name = f"up_{block}_res_{layer}"
-                setattr(self, name, VAEResnet(channels, outputs, config.norm_num_groups, bits))
+                resnet = VAEResnet(channels, outputs, config.norm_num_groups, bits)
+                setattr(self, name, resnet)
                 prefixes[name] = f"decoder.up_blocks.{block}.resnets.{layer}"
-                names.append(name)
+                resnets.append(resnet)
                 channels = outputs
-            upsample = None
+            upsample_conv: nn.Conv2d | None = None
+            resize_op: Resize2d | None = None
             if block < len(config.decoder_block_out_channels) - 1:
-                upsample = f"up_{block}_conv"
-                setattr(self, upsample, nn.Conv2d(channels, channels, 3, padding=1, precision=precision))
-                prefixes[upsample] = f"decoder.up_blocks.{block}.upsamplers.0.conv"
-            self.up_names.append((tuple(names), upsample))
+                cur_h *= 2
+                cur_w *= 2
+                upsample_name = f"up_{block}_conv"
+                upsample_conv = nn.Conv2d(channels, channels, 3, padding=1, precision=precision)
+                setattr(self, upsample_name, upsample_conv)
+                resize_op = Resize2d(size=(cur_h, cur_w), mode="nearest")
+                prefixes[upsample_name] = f"decoder.up_blocks.{block}.upsamplers.0.conv"
+            self._up_blocks.append((tuple(resnets), upsample_conv, resize_op))
         self.conv_norm_out = nn.GroupNorm(config.norm_num_groups, channels, eps=1e-6)
         self.conv_out = nn.Conv2d(channels, config.out_channels, 3, padding=1, precision=precision)
         prefixes["conv_norm_out"] = "decoder.conv_norm_out"
         prefixes["conv_out"] = "decoder.conv_out"
+        self._configure_bindings(packed, prefixes)
 
+    def _configure_bindings(self, packed: int, prefixes: dict[str, str]) -> None:
         bindings: dict[str, CheckpointBinding] = {
             "bn_mean": CheckpointBinding("bn.running_mean", (TensorTransform("reshape", (1, packed, 1, 1)),)),
             "bn_var": CheckpointBinding("bn.running_var", (TensorTransform("reshape", (1, packed, 1, 1)),)),
@@ -179,35 +196,28 @@ class MOSSVAEDecoder(nn.Model):
     def forward(self, latents: Tensor) -> Tensor:
         std = sqrt(add(self.bn_var.value(), self.batch_norm_eps))
         latents = add(mul(latents, std), self.bn_mean.value())
-        latents = DepthToSpace(2, mode="CRD")(latents)
+        latents = self.unpatchify(latents)
         if self.post_quant_conv is not None:
             latents = self.post_quant_conv(latents)
         hidden = self.mid_resnet0(self.conv_in(latents))
         hidden = self.mid_resnet1(self.mid_attention(hidden))
-        for names, upsample in self.up_names:
-            for name in names:
-                hidden = getattr(self, name)(hidden)
-            if upsample is not None:
-                height, width = shape(hidden)[-2:]
-                hidden = getattr(self, upsample)(Resize2d(size=(height * 2, width * 2), mode="nearest")(hidden))
+        for resnets, upsample_conv, resize_op in self._up_blocks:
+            for resnet in resnets:
+                hidden = resnet(hidden)
+            if upsample_conv is not None and resize_op is not None:
+                hidden = upsample_conv(resize_op(hidden))
         return self.conv_out(silu(self.conv_norm_out(hidden)))
 
 
-def build_vae(config: VAEConfig, *, tile_size: tuple[int, int] = (512, 512), bits: int = 8) -> ComponentGraph:
-    height, width = tile_size
-    packed_scale = config.spatial_scale * 2
-    if min(height, width) <= 0 or height % packed_scale or width % packed_scale:
-        raise ValueError("MOSS Image VAE tile dimensions must be positive multiples of 16")
-    builder = GraphBuilder(bits)
-    decode = builder.stage(MOSSVAEDecoder(config, bits))
-    latent = tir.TensorSpec((1, config.packed_latent_channels, height // packed_scale, width // packed_scale))
-    graph = tir.GraphBuilder({"latents": latent})
-    (lat,) = graph.inputs
-    program = graph.build({"sample": graph.call(decode, lat, outputs=1)})
-    return builder.finish(
-        f"vae_{width}x{height}",
-        "vae",
-        program,
-        {"latents": latent},
-        {"sample": tir.TensorSpec((1, config.out_channels, height, width))},
-    )
+def compose_vae(
+    builder: GraphBuilder,
+    graph: tir.GraphBuilder,
+    config: VAEConfig,
+    *,
+    latents: tir.TensorHandle,
+    tile_size: tuple[int, int],
+    bits: int,
+) -> tir.TensorHandle:
+    """Register and wire the single-tile MOSS Image VAE decoder stage."""
+    decode = builder.stage(MOSSVAEDecoder(config, tile_size, bits))
+    return graph.call(decode, latents, outputs=1)

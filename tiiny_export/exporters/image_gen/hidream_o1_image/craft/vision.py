@@ -1,4 +1,4 @@
-"""HiDream-O1-Image Dev Qwen3-VL vision encoder Craft graph (post-patch-embed)."""
+"""HiDream-O1-Image Dev Qwen3-VL vision encoder Craft layers and composer (post-patch-embed)."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from tiiny_craft import (
     softmax,
     transpose,
 )
-from tiiny_export.exporters.common.craft.graph import ComponentGraph, GraphBuilder
+from tiiny_export.exporters.common.craft.graph import GraphBuilder
 
 
 @dataclass(frozen=True)
@@ -100,19 +100,19 @@ class VisionInput(nn.Model):
         self.config = config
         self.length = length
         self.pos_embed = nn.Embedding(config.num_position_embeddings, config.hidden_size)
-        for axis in range(2):
-            for sine in (False, True):
-                name = f"hidream.vision.rope.{axis}.{'sin' if sine else 'cos'}"
-                setattr(
-                    self,
-                    f"table_{axis}_{sine}",
-                    DerivedConstant(
-                        name,
-                        (max_grid_hw, config.padded_head_dim),
-                        "float16",
-                        VisionRopeTable(config, max_grid_hw, axis, sine),
-                    ),
-                )
+        table_shape = (max_grid_hw, config.padded_head_dim)
+        self.cos_table_row = DerivedConstant(
+            "hidream.vision.rope.0.cos", table_shape, "float16", VisionRopeTable(config, max_grid_hw, 0, False)
+        )
+        self.sin_table_row = DerivedConstant(
+            "hidream.vision.rope.0.sin", table_shape, "float16", VisionRopeTable(config, max_grid_hw, 0, True)
+        )
+        self.cos_table_col = DerivedConstant(
+            "hidream.vision.rope.1.cos", table_shape, "float16", VisionRopeTable(config, max_grid_hw, 1, False)
+        )
+        self.sin_table_col = DerivedConstant(
+            "hidream.vision.rope.1.sin", table_shape, "float16", VisionRopeTable(config, max_grid_hw, 1, True)
+        )
 
     def forward(
         self,
@@ -126,8 +126,14 @@ class VisionInput(nn.Model):
         hidden = mul(add(hidden, reduce_sum(embedding, dim=0, keepdim=False)), valid)
         row = reshape(slice_tensor(positions, 1, 0, 1), (self.length,))
         column = reshape(slice_tensor(positions, 1, 1, 2), (self.length,))
-        cosine = add(gather(self.table_0_False.value(), row, dim=0), gather(self.table_1_False.value(), column, dim=0))
-        sine = add(gather(self.table_0_True.value(), row, dim=0), gather(self.table_1_True.value(), column, dim=0))
+        cosine = add(
+            gather(self.cos_table_row.value(), row, dim=0),
+            gather(self.cos_table_col.value(), column, dim=0),
+        )
+        sine = add(
+            gather(self.sin_table_row.value(), row, dim=0),
+            gather(self.sin_table_col.value(), column, dim=0),
+        )
         shape = (1, 1, self.length, self.config.padded_head_dim)
         return hidden, reshape(cosine, shape), reshape(sine, shape)
 
@@ -136,13 +142,20 @@ class VisionAttention(nn.Module):
     def __init__(self, config: VisionConfig, length: int, bits: int) -> None:
         self.config = config
         self.length = length
-        hidden, head, padded = config.hidden_size, config.head_dim, config.padded_head_dim
-        packed = config.num_heads * padded
+        hidden = config.hidden_size
+        packed = config.num_heads * config.padded_head_dim
         self.q_proj = nn.Linear(hidden, packed, bits=bits, bias=True)
         self.k_proj = nn.Linear(hidden, packed, bits=bits, bias=True)
         self.v_proj = nn.Linear(hidden, packed, bits=bits, bias=True)
         self.proj = nn.Linear(packed, hidden, bits=bits, bias=True)
-        bindings = {}
+        self.rope = RoPE()
+        self.masked_add = MaskedAdd()
+        self._configure_bindings(config)
+
+    def _configure_bindings(self, config: VisionConfig) -> None:
+        hidden, head, padded = config.hidden_size, config.head_dim, config.padded_head_dim
+        packed = config.num_heads * padded
+        bindings: dict[str, CheckpointBinding] = {}
         for index, name in enumerate(("q_proj", "k_proj", "v_proj")):
             for field in ("weight", "bias"):
                 tail = (hidden,) if field == "weight" else ()
@@ -173,13 +186,15 @@ class VisionAttention(nn.Module):
         query = transpose(reshape(self.q_proj(hidden), shape), (0, 2, 1, 3))
         key = transpose(reshape(self.k_proj(hidden), shape), (0, 2, 1, 3))
         value = transpose(reshape(self.v_proj(hidden), shape), (0, 2, 1, 3))
-        query = mul(RoPE()(query, cosine, sine), self.config.head_dim**-0.5)
-        key = transpose(RoPE()(key, cosine, sine), (0, 1, 3, 2))
+
+        query = mul(self.rope(query, cosine, sine), self.config.head_dim**-0.5)
+        key = transpose(self.rope(key, cosine, sine), (0, 1, 3, 2))
         scores = matmul(query, key, precision=HMFP(8, 8))
-        probability = softmax(MaskedAdd()(scores, mask), dim=-1)
+        probability = softmax(self.masked_add(scores, mask), dim=-1)
         pv_prec = HMFP(8, 8) if self.length % 64 == 0 else None
         output = matmul(probability, value, precision=pv_prec)
-        return self.proj(reshape(transpose(output, (0, 2, 1, 3)), (self.length, heads * width)))
+        merged = reshape(transpose(output, (0, 2, 1, 3)), (self.length, heads * width))
+        return self.proj(merged)
 
 
 class VisionMLP(nn.Module):
@@ -187,23 +202,26 @@ class VisionMLP(nn.Module):
         intermediate = (config.intermediate_size + 63) // 64 * 64
         self.linear_fc1 = nn.Linear(config.hidden_size, intermediate, bits=bits, bias=True)
         self.linear_fc2 = nn.Linear(intermediate, config.hidden_size, bits=bits, bias=True)
-        amount = intermediate - config.intermediate_size
+        self._configure_bindings(intermediate - config.intermediate_size)
+
+    def _configure_bindings(self, pad_amount: int) -> None:
         self.set_checkpoint_bindings(
             {
                 "linear_fc1.weight": CheckpointBinding(
-                    "linear_fc1.weight", (TensorTransform.pad(axis=0, after=amount),)
+                    "linear_fc1.weight", (TensorTransform.pad(axis=0, after=pad_amount),)
                 ),
                 "linear_fc1.bias": CheckpointBinding(
-                    "linear_fc1.bias", (TensorTransform.pad(axis=0, after=amount),)
+                    "linear_fc1.bias", (TensorTransform.pad(axis=0, after=pad_amount),)
                 ),
                 "linear_fc2.weight": CheckpointBinding(
-                    "linear_fc2.weight", (TensorTransform.pad(axis=1, after=amount),)
+                    "linear_fc2.weight", (TensorTransform.pad(axis=1, after=pad_amount),)
                 ),
             }
         )
 
     def forward(self, hidden: Tensor) -> Tensor:
-        return self.linear_fc2(gelu(self.linear_fc1(hidden), approximate=True))
+        activated = gelu(self.linear_fc1(hidden), approximate=True)
+        return self.linear_fc2(activated)
 
 
 class VisionLayer(nn.Model):
@@ -223,7 +241,8 @@ class VisionLayer(nn.Model):
 
     def forward(self, hidden: Tensor, cosine: Tensor, sine: Tensor, mask: Tensor, valid: Tensor) -> Tensor:
         hidden = add(hidden, self.attn(self.norm1(hidden), cosine, sine, mask))
-        return mul(add(hidden, self.mlp(self.norm2(hidden))), valid)
+        mlp_out = self.mlp(self.norm2(hidden))
+        return mul(add(hidden, mlp_out), valid)
 
 
 class VisionMerger(nn.Model):
@@ -242,19 +261,25 @@ class VisionMerger(nn.Model):
         return self.linear_fc2(gelu(self.linear_fc1(hidden)))
 
 
-def build_vision(
+def compose_vision(
+    builder: GraphBuilder,
+    graph: tir.GraphBuilder,
     config: VisionConfig,
     *,
-    max_patch_tokens: int = 576,
-    bits: int = 8,
-    attention_bits: int | None = None,
-    ffn_bits: int | None = None,
-) -> ComponentGraph:
-    if max_patch_tokens <= 0 or max_patch_tokens % 4:
-        raise ValueError("HiDream vision max_patch_tokens must be a positive multiple of 4")
-    length = max_patch_tokens
-    builder = GraphBuilder(bits)
-    entry = builder.stage(VisionInput(config, length, max_patch_tokens), "model.visual")
+    hidden_states: tir.TensorHandle,
+    pos_indices: tir.TensorHandle,
+    pos_weights: tir.TensorHandle,
+    rotary_pos_ids: tir.TensorHandle,
+    attention_mask: tir.TensorHandle,
+    valid_patch_mask: tir.TensorHandle,
+    length: int,
+    max_grid_hw: int,
+    bits: int,
+    attention_bits: int | None,
+    ffn_bits: int | None,
+) -> tuple[tir.TensorHandle, tir.TensorHandle, tir.TensorHandle, tir.TensorHandle]:
+    """Register HiDream vision entry, segmented block loops, and DeepStack mergers."""
+    entry = builder.stage(VisionInput(config, length, max_grid_hw), "model.visual")
     taps = tuple(
         builder.stage(
             VisionMerger(config, length, bits, postshuffle=True),
@@ -264,17 +289,15 @@ def build_vision(
     )
     merger = builder.stage(VisionMerger(config, length, bits, postshuffle=False), "model.visual.merger")
 
-    inputs = {
-        "hidden_states": tir.TensorSpec((length, config.hidden_size)),
-        "pos_indices": tir.TensorSpec((4, length), "int32"),
-        "pos_weights": tir.TensorSpec((4, length)),
-        "rotary_pos_ids": tir.TensorSpec((length, 2), "int32"),
-        "attention_mask": tir.TensorSpec((1, 1, length, length)),
-        "valid_patch_mask": tir.TensorSpec((length, 1)),
-    }
-    graph = tir.GraphBuilder(inputs)
-    h_in, pos_indices, pos_weights, rotary_pos_ids, attention_mask, valid_patch_mask = graph.inputs
-    h, cosine, sine = graph.call(entry, h_in, pos_indices, pos_weights, rotary_pos_ids, valid_patch_mask, outputs=3)
+    h, cosine, sine = graph.call(
+        entry,
+        hidden_states,
+        pos_indices,
+        pos_weights,
+        rotary_pos_ids,
+        valid_patch_mask,
+        outputs=3,
+    )
 
     tap_index_map = {layer_idx: tap_idx for tap_idx, layer_idx in enumerate(config.deepstack_visual_indexes)}
     boundaries = sorted({*config.deepstack_visual_indexes, config.depth - 1})
@@ -297,17 +320,5 @@ def build_vision(
             features[tap_idx] = graph.call(taps[tap_idx], h, outputs=1)
         seg_start = seg_end + 1
 
-    program = graph.build(
-        {
-            "pooler_output": graph.call(merger, h, outputs=1),
-            "deepstack_features_0": features[0],
-            "deepstack_features_1": features[1],
-            "deepstack_features_2": features[2],
-        }
-    )
-    result = tir.TensorSpec((length // 4, config.out_hidden_size))
-    outputs = dict.fromkeys(
-        ("pooler_output", "deepstack_features_0", "deepstack_features_1", "deepstack_features_2"),
-        result,
-    )
-    return builder.finish(f"vision_p{length}", "vision", program, inputs, outputs)
+    pooler_output = graph.call(merger, h, outputs=1)
+    return pooler_output, features[0], features[1], features[2]

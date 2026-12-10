@@ -71,20 +71,12 @@ def build_groups(
     rope_max_w = max(parse_size(size)[0] // 16 for size in cfg.image_sizes)
     vae_tile_sizes = tuple((parse_size(size)[1], parse_size(size)[0]) for size in cfg.vae_tile_sizes)
     joint_cap = dynamic_joint_length(cfg)
-    params = dict(
-        text_length=cfg.text_prefill_length,
-        max_text_length=cfg.max_text_sequence_length,
-        joint_lengths=(joint_cap,),
-        rope_extent=(rope_max_h, rope_max_w),
-        vae_tile_sizes=vae_tile_sizes,
-    )
     return [
         CraftBuildGroup(
             name="text_encoder",
             components=("text_encoder",),
             export_fn=_export_bundle,
             params={
-                **params,
                 "components": ("text_encoder",),
                 "weight_options": {"text_encoder": weights["text_encoder"]},
             },
@@ -95,9 +87,10 @@ def build_groups(
             components=("transformer", "transformer_uncond"),
             export_fn=_export_bundle,
             params={
-                **params,
                 "components": ("transformer", "transformer_uncond"),
                 "weight_options": {"transformer": weights["transformer"]},
+                "joint_lengths": (joint_cap,),
+                "rope_extent": (rope_max_h, rope_max_w),
             },
             checkpoint_configs=("transformer/config.json",),
         ),
@@ -106,9 +99,9 @@ def build_groups(
             components=("vae",),
             export_fn=_export_bundle,
             params={
-                **params,
                 "components": ("vae",),
                 "weight_options": {"vae": weights["vae"]},
+                "vae_tile_sizes": vae_tile_sizes,
             },
             checkpoint_configs=("vae/config.json",),
         ),

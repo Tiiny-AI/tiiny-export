@@ -7,7 +7,8 @@ from pathlib import Path
 from tiiny_craft.weights.registry import BindingRegistry
 from tiiny_export.exporters.common.craft.weights import CraftWeightResolver, index_safetensors_dir
 
-from ..specs import DIT_COMPONENTS, TEXT_COMPONENTS
+
+_VALID_CHECKPOINT_DIRS = frozenset({"text_encoder", "transformer", "vae"})
 
 
 class MiniMaxH3ImageWeightResolver(CraftWeightResolver):
@@ -18,40 +19,52 @@ class MiniMaxH3ImageWeightResolver(CraftWeightResolver):
         model_dir: str | Path,
         registry: BindingRegistry,
         *,
-        component: str,
+        checkpoint_dirs: tuple[str, ...] = ("text_encoder", "transformer", "vae"),
+        cache_size: int = 0,
         cache_dir: str | Path | None = None,
     ) -> None:
-        self.component = component
-        super().__init__(Path(model_dir), registry, cache_size=0, cache_dir=cache_dir)
+        if not checkpoint_dirs or not set(checkpoint_dirs).issubset(_VALID_CHECKPOINT_DIRS):
+            raise ValueError(f"unknown MiniMax H3 Image checkpoint_dirs: {checkpoint_dirs!r}")
+        # Must be set before super().__init__ because CraftWeightResolver.__init__ calls _load_index().
+        self._checkpoint_dirs = checkpoint_dirs
+        super().__init__(Path(model_dir), registry, cache_size=cache_size, cache_dir=cache_dir)
 
     def _load_index(self) -> dict[str, str]:
-        if self.component == "vision_encoder":
-            return index_safetensors_dir(self.model_dir, "text_encoder", "model.safetensors")
-        if self.component in TEXT_COMPONENTS:
-            # Merged text conditioner reads Qwen3-VL layers from text_encoder/ and
-            # context_embedder + token_refiner from transformer/.
-            index = index_safetensors_dir(self.model_dir, "text_encoder", "model.safetensors")
+        index: dict[str, str] = {}
+        if "text_encoder" in self._checkpoint_dirs:
+            index.update(index_safetensors_dir(self.model_dir, "text_encoder", "model.safetensors"))
+        if "transformer" in self._checkpoint_dirs:
             tr_index = index_safetensors_dir(self.model_dir, "transformer", "diffusion_pytorch_model.safetensors")
-            for key, shard in tr_index.items():
-                if key.startswith(("context_embedder.", "token_refiner.")):
-                    index[key] = shard
-            return index
-        if self.component in ("image_projection", "transformer", *DIT_COMPONENTS):
-            return index_safetensors_dir(self.model_dir, "transformer", "diffusion_pytorch_model.safetensors")
-        if self.component in ("vae_encode", "vae_decode", "vae"):
-            return index_safetensors_dir(self.model_dir, "vae", "diffusion_pytorch_model.safetensors")
-        raise ValueError(f"unknown MiniMax H3 Image component: {self.component!r}")
+            if "text_encoder" in self._checkpoint_dirs:
+                # Merged text conditioner reads context_embedder + token_refiner from transformer/.
+                for key, shard in tr_index.items():
+                    if key.startswith(("context_embedder.", "token_refiner.")):
+                        index[key] = shard
+            else:
+                index.update(tr_index)
+        if "vae" in self._checkpoint_dirs:
+            index.update(index_safetensors_dir(self.model_dir, "vae", "diffusion_pytorch_model.safetensors"))
+        return index
 
     def _checkpoint_location(self, name: str) -> tuple[Path, str]:
         relative = self._index.get(name)
         if relative is not None:
             return self.model_dir / relative, name
-        if self.component == "vision_encoder":
+        if "text_encoder" in self._checkpoint_dirs and not (
+            "transformer" in self._checkpoint_dirs and name.startswith(("context_embedder.", "token_refiner."))
+        ):
             return self.model_dir / "text_encoder" / "model.safetensors", name
-        if self.component in TEXT_COMPONENTS:
-            if name.startswith(("context_embedder.", "token_refiner.")):
-                return self.model_dir / "transformer" / "diffusion_pytorch_model.safetensors", name
-            return self.model_dir / "text_encoder" / "model.safetensors", name
-        if self.component in ("image_projection", "transformer", *DIT_COMPONENTS):
+        if "transformer" in self._checkpoint_dirs:
             return self.model_dir / "transformer" / "diffusion_pytorch_model.safetensors", name
         return self.model_dir / "vae" / "diffusion_pytorch_model.safetensors", name
+
+    @classmethod
+    def from_component(
+        cls,
+        model_dir: str | Path,
+        registry: BindingRegistry,
+        *,
+        checkpoint_dirs: tuple[str, ...] = ("text_encoder", "transformer", "vae"),
+        cache_dir: str | Path | None = None,
+    ) -> MiniMaxH3ImageWeightResolver:
+        return cls(Path(model_dir), registry, checkpoint_dirs=checkpoint_dirs, cache_size=0, cache_dir=cache_dir)

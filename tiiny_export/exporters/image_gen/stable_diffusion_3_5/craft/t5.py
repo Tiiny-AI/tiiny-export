@@ -1,9 +1,10 @@
-"""SD3.5 T5-XXL text encoder Craft graph."""
+"""SD3.5 T5-XXL text encoder Craft layers and composer."""
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import tiiny_ir as tir
@@ -23,7 +24,7 @@ from tiiny_craft import (
     softmax,
     transpose,
 )
-from tiiny_export.exporters.common.craft.graph import ComponentGraph, GraphBuilder
+from tiiny_export.exporters.common.craft.graph import GraphBuilder
 
 
 @dataclass(frozen=True)
@@ -45,7 +46,7 @@ class T5Config:
         return self.num_heads * self.d_kv
 
     @classmethod
-    def from_dict(cls, config: dict) -> T5Config:
+    def from_dict(cls, config: dict[str, Any]) -> T5Config:
         values = {name: config[name] for name in cls.__dataclass_fields__ if name in config}
         return cls(**values)
 
@@ -91,8 +92,12 @@ class T5BiasEntry(nn.Model):
             (config.relative_attention_num_buckets, config.num_heads),
             binding=CheckpointBinding("encoder.block.0.layer.0.SelfAttention.relative_attention_bias.weight"),
         )
+        const_name = (
+            f"t5.relative_buckets_{sequence_length}_"
+            f"{config.relative_attention_num_buckets}_{config.relative_attention_max_distance}"
+        )
         self.bucket_indices = DerivedConstant(
-            f"t5.relative_buckets_{sequence_length}_{config.relative_attention_num_buckets}_{config.relative_attention_max_distance}",
+            const_name,
             (sequence_length * sequence_length,),
             "int32",
             T5RelativeBucketTable(
@@ -159,6 +164,9 @@ class T5Block(nn.Model):
         self.self_attn = T5SelfAttention(config, sequence_length, bits if attention_bits is None else attention_bits)
         self.ff_norm = nn.RMSNorm(config.d_model, eps=config.layer_norm_epsilon)
         self.ffn = T5GatedFFN(config, bits if ffn_bits is None else ffn_bits)
+        self._configure_bindings()
+
+    def _configure_bindings(self) -> None:
         self.set_checkpoint_bindings(
             {
                 "attn_norm.weight": CheckpointBinding("layer.0.layer_norm.weight"),
@@ -187,17 +195,18 @@ class T5FinalNorm(nn.Model):
         return self.final_layer_norm(hidden)
 
 
-def build_t5(
+def compose_t5(
+    builder: GraphBuilder,
+    graph: tir.GraphBuilder,
     config: T5Config,
     *,
-    sequence_length: int = 256,
-    bits: int = 8,
+    inputs_embeds: tir.TensorHandle,
+    sequence_length: int,
+    bits: int,
     attention_bits: int | None = None,
     ffn_bits: int | None = None,
-) -> ComponentGraph:
-    if sequence_length <= 0:
-        raise ValueError("T5 sequence_length must be positive")
-    builder = GraphBuilder(bits)
+) -> tir.TensorHandle:
+    """Register stages and wire the SD3.5 T5-XXL encoder loop."""
     bias_entry = builder.stage(T5BiasEntry(config, sequence_length))
     blocks = builder.stage(
         T5Block(config, sequence_length, bits, attention_bits=attention_bits, ffn_bits=ffn_bits),
@@ -206,20 +215,8 @@ def build_t5(
     )
     final_norm = builder.stage(T5FinalNorm(config))
 
-    inputs = {"inputs_embeds": tir.TensorSpec((1, sequence_length, config.d_model))}
-    graph = tir.GraphBuilder(inputs)
-    (inputs_embeds,) = graph.inputs
     position_bias = graph.call(bias_entry, inputs_embeds, outputs=1)
     hidden = inputs_embeds
     with graph.loop(config.num_layers):
         hidden = graph.call(blocks, hidden, position_bias, outputs=(hidden,))
-    out = graph.call(final_norm, hidden, outputs=1)
-    program = graph.build({"hidden_states": out})
-
-    return builder.finish(
-        f"t5_seq{sequence_length}",
-        "t5",
-        program,
-        inputs,
-        {"hidden_states": tir.TensorSpec((1, sequence_length, config.d_model))},
-    )
+    return graph.call(final_norm, hidden, outputs=1)

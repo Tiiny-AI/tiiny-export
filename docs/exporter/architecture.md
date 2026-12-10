@@ -69,7 +69,7 @@ See [Craft Graph Modules](conventions.md#craft-graph-modules) for module layout 
 
 ## Component Module Contract
 
-Keep `craft/export.py` focused on `CraftExportPipeline`: override `graph_entries()` to return declarative `GraphEntry(name, builder)` pairs instead of maintaining separate `build_graph()` / `build_graphs()` branches, expose `export_craft_bundle(...)`, and guard the standalone entrypoint with `if __name__ == "__main__": main()`.
+Keep `craft/export.py` focused on `CraftExportPipeline`: override `graph_entries()` to return declarative `GraphEntry(name, builder)` pairs instead of maintaining separate `build_graph()` / `build_graphs()` branches, and expose `export_craft_bundle(...)` (standalone `main()` is optional; if defined, guard it with `if __name__ == "__main__": main()`).
 
 CPU ONNX helper modules (`*_cpu_export.py`) expose `export_component(...)`, an expected-path function accepting the same bucket parameters, and `main(argv=None)`.
 
@@ -90,7 +90,7 @@ Persist artifacts in `artifacts.json` with active HMM paths, ports files, and we
 
 Run the repository regression suite under `tests/`:
 
-- `test_architecture_guards.py`: R1 cross-model isolation, R3 zero legacy quantizer imports, SDK-free `specs.py` / `craft/specs.py` / `config_builder.py` / `exporter.py`, unidirectional `config_builder` (never importing `.craft.*`), and `__main__` guards on `craft/export.py`.
+- `test_architecture_guards.py`: R1 cross-model isolation, R3 zero legacy quantizer imports, SDK-free `specs.py` / `craft/specs.py` / `config_builder.py` / `exporter.py`, unidirectional `config_builder` (never importing `.craft.*`), and `__main__` guards on `craft/export.py` when `main()` is defined.
 - `test_specs_and_groups.py`: spec and build-group construction across all registered model types, plus locked default W4/W8 quantization options.
 - `test_config_builders_golden.py`: golden `config.json` snapshots across representative families.
 - `test_common_craft_primitives.py`: shared helpers in `common/craft/`.
@@ -100,7 +100,7 @@ Run the repository regression suite under `tests/`:
 - `specs.py`, `craft/specs.py`, `config_builder.py`, and `exporter.py` import cleanly without the compiler SDK.
 - `config_builder.py` does not import `.craft.*`.
 - `exporter.py` is short and orchestration-focused.
-- `craft/export.py` uses `GraphEntry` / `graph_entries()` and guards `main()` with `if __name__ == "__main__":`.
+- `craft/export.py` uses `GraphEntry` / `graph_entries()`, exposes `export_craft_bundle(...)`, and (when defining `main()`) guards it with `if __name__ == "__main__":`.
 - Dynamic request logic remains in runtime.
 - Existing model types still register through `create_exporter(model_type, **kwargs)`.
 - `CraftBuildGroup` `params`, `checkpoint_configs`, and weight resolver directories are scoped per group, static topology stays single-sourced in `specs.py`, and Craft modules follow [Craft Graph Modules](conventions.md#craft-graph-modules).

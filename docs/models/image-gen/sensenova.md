@@ -4,8 +4,8 @@
 
 | Model type | Default checkpoint | Transformers constraint | Backends |
 |---|---|---|---|
-| `sensenova_u1_8b_mot_infographic` | `SenseTime/SenseNova-U1-8B-MoT-Infographic` | `>=4.57.0` | `craft` |
-| `sensenova_u1_5_8b_mot_sft` | `SenseTime/SenseNova-U1.5-8B-MoT-SFT` | `>=4.57.0` | `craft` |
+| `sensenova_u1_8b_mot_infographic` | `sensenova/SenseNova-U1-8B-MoT-Infographic` | `>=4.57.0` | `craft` |
+| `sensenova_u1_5_8b_mot_sft` | `sensenova/SenseNova-U1.5-8B-MoT-SFT` | `>=4.57.0` | `craft` |
 
 ## Submodules and Full Export Command
 

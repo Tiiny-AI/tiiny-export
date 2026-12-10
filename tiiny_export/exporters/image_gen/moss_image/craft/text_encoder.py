@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import tiiny_ir as tir
@@ -18,7 +19,6 @@ from tiiny_craft import (
     MaskedAdd,
     RMSNorm,
     RoPE,
-    Slice,
     Tensor,
     TensorTransform,
     add,
@@ -32,13 +32,15 @@ from tiiny_craft import (
     reshape,
     sigmoid,
     silu,
+    slice_tensor,
     softmax,
     softplus,
     sub,
-    tanh,
     transpose,
 )
-from tiiny_export.exporters.common.craft.graph import ComponentGraph, GraphBuilder
+from tiiny_export.exporters.common.craft.graph import GraphBuilder
+
+from .transformer import situ
 
 
 @dataclass(frozen=True)
@@ -60,7 +62,7 @@ class TextConfig:
     linear_conv_kernel_dim: int = 4
 
     @classmethod
-    def from_dict(cls, config: dict) -> TextConfig:
+    def from_dict(cls, config: dict[str, Any]) -> TextConfig:
         text = config.get("text_config", config)
         rope = text.get("rope_parameters") or {}
         values = {name: text[name] for name in cls.__dataclass_fields__ if name in text}
@@ -108,7 +110,7 @@ class TextProjectionConfig:
     rope_base: float = 10000.0
 
     @classmethod
-    def from_dict(cls, config: dict) -> TextProjectionConfig:
+    def from_dict(cls, config: dict[str, Any]) -> TextProjectionConfig:
         return cls(**{name: config[name] for name in cls.__dataclass_fields__ if name in config})
 
     @property
@@ -161,12 +163,6 @@ class TextProjRopeTable:
         return full.to(torch.float16).numpy()
 
 
-def _situ(hidden: Tensor, gate: Tensor) -> Tensor:
-    gate_act = mul(mul(tanh(mul(gate, 0.25)), 4.0), sigmoid(gate))
-    hidden_act = mul(tanh(mul(hidden, 0.04)), 25.0)
-    return mul(gate_act, hidden_act)
-
-
 class Qwen35RMSNorm(nn.RMSNorm):
     def __init__(self, hidden_size: int, *, eps: float) -> None:
         super().__init__(hidden_size, eps=eps)
@@ -183,18 +179,13 @@ class MOSSDepthwiseConvTail(nn.Module):
 
     def forward(self, history: Tensor) -> Tensor:
         w = self.weight.value()
-        out = mul(
-            Slice(2, 1, 1 + self.seq_len)(history),
-            reshape(Slice(2, 0, 1)(w), (1, self.channels, 1)),
-        )
+        tap_0 = slice_tensor(history, 2, 1, 1 + self.seq_len)
+        weight_0 = reshape(slice_tensor(w, 2, 0, 1), (1, self.channels, 1))
+        out = mul(tap_0, weight_0)
         for k in range(1, 4):
-            out = add(
-                out,
-                mul(
-                    Slice(2, 1 + k, 1 + k + self.seq_len)(history),
-                    reshape(Slice(2, k, k + 1)(w), (1, self.channels, 1)),
-                ),
-            )
+            tap_k = slice_tensor(history, 2, 1 + k, 1 + k + self.seq_len)
+            weight_k = reshape(slice_tensor(w, 2, k, k + 1), (1, self.channels, 1))
+            out = add(out, mul(tap_k, weight_k))
         return out
 
 
@@ -220,6 +211,7 @@ class MOSSLinearAttention(nn.Module):
         self.out_proj = nn.Linear(self.value_dim, h, bits=bits, bias=False)
         self.conv1d = MOSSDepthwiseConvTail(self.conv_dim, seq_len)
         self.norm = nn.RMSNorm(self.v_dim, eps=config.rms_norm_eps)
+        self.qk_l2 = RMSNorm(self.k_dim, eps=self.qk_eps)
         self.A_log = nn.Parameter((self.num_v_heads,))
         self.dt_bias = nn.Parameter((self.num_v_heads,))
 
@@ -263,20 +255,23 @@ class MOSSLinearAttention(nn.Module):
         mixed_qkv = transpose(self.in_proj_qkv(hidden), (0, 2, 1))
         z = reshape(self.in_proj_z(hidden), (1, s, nv, dv))
         beta = mul(sigmoid(self.in_proj_b(hidden)), mask)
-        a_exp = mul(exp(reshape(self.A_log.value(), (1, 1, nv))), -1.0)
-        g = mul(mul(a_exp, softplus(add(self.in_proj_a(hidden), reshape(self.dt_bias.value(), (1, 1, nv))))), mask)
+        a_log = reshape(self.A_log.value(), (1, 1, nv))
+        a_exp = mul(exp(a_log), -1.0)
+        dt_bias = reshape(self.dt_bias.value(), (1, 1, nv))
+        dt = softplus(add(self.in_proj_a(hidden), dt_bias))
+        g = mul(mul(a_exp, dt), mask)
 
         history = concat((self.zero_conv.value(), mixed_qkv), dim=2)
-        conv = mul(transpose(silu(self.conv1d(history)), (0, 2, 1)), mask)
+        conv_act = transpose(silu(self.conv1d(history)), (0, 2, 1))
+        conv = mul(conv_act, mask)
 
-        query = reshape(Slice(2, 0, self.key_dim)(conv), (1, s, self.num_k_heads, dk))
-        key = reshape(Slice(2, self.key_dim, 2 * self.key_dim)(conv), (1, s, self.num_k_heads, dk))
-        value = reshape(Slice(2, 2 * self.key_dim, self.conv_dim)(conv), (1, s, nv, dv))
+        query = reshape(slice_tensor(conv, 2, 0, self.key_dim), (1, s, self.num_k_heads, dk))
+        key = reshape(slice_tensor(conv, 2, self.key_dim, 2 * self.key_dim), (1, s, self.num_k_heads, dk))
+        value = reshape(slice_tensor(conv, 2, 2 * self.key_dim, self.conv_dim), (1, s, nv, dv))
 
-        l2 = RMSNorm(dk, eps=self.qk_eps)
         qk_w = self.qk_weight.value()
-        query = l2(query, qk_w)
-        key = l2(key, qk_w)
+        query = self.qk_l2(query, qk_w)
+        key = self.qk_l2(key, qk_w)
         if nv != self.num_k_heads:
             groups = nv // self.num_k_heads
             query = repeat_interleave(query, groups, dim=2)
@@ -301,15 +296,18 @@ class MOSSLinearAttention(nn.Module):
         gj = reshape(g, (1, nv, nc, 1, 64))
         decay = mul(exp(mul(sub(gi, gj), mask_incl)), mask_incl)
 
-        inv_in = mul(mul(matmul(k_beta, transpose(key, (0, 1, 2, 4, 3))), decay), self.neg_mask_strict.value())
+        k_t = transpose(key, (0, 1, 2, 4, 3))
+        qk_decay = mul(matmul(k_beta, k_t), decay)
+        inv_in = mul(qk_decay, self.neg_mask_strict.value())
         inv = self.chunk_inverse(inv_in, self.eye8.value())
         v_new = matmul(inv, v_beta)
-        k_cum = matmul(inv, mul(k_beta, reshape(exp(g), (1, nv, nc, 64, 1))))
+        exp_g = reshape(exp(g), (1, nv, nc, 64, 1))
+        k_cum = matmul(inv, mul(k_beta, exp_g))
 
         core = self.chunk_scan(query, key, v_new, k_cum, decay, mask_incl, g, recurrent_state)
         core = transpose(reshape(core, (1, nv, s, dv)), (0, 2, 1, 3))
-        core = mul(self.norm(core), silu(z))
-        return mul(self.out_proj(reshape(core, (1, s, self.value_dim))), mask)
+        gated = mul(self.norm(core), silu(z))
+        return mul(self.out_proj(reshape(gated, (1, s, self.value_dim))), mask)
 
 
 class MOSSFullAttention(nn.Module):
@@ -326,6 +324,8 @@ class MOSSFullAttention(nn.Module):
         self.o_proj = nn.Linear(self.heads * self.head_dim, h, bits=bits, bias=False)
         self.q_norm = Qwen35RMSNorm(self.head_dim, eps=config.rms_norm_eps)
         self.k_norm = Qwen35RMSNorm(self.head_dim, eps=config.rms_norm_eps)
+        self.rope = RoPE()
+        self.masked_add = MaskedAdd()
 
     def forward(
         self,
@@ -336,20 +336,23 @@ class MOSSFullAttention(nn.Module):
     ) -> Tensor:
         s, h, kvh, hd, rd = self.seq_len, self.heads, self.kv_heads, self.head_dim, self.rotary_dim
         qg = reshape(self.q_proj(hidden), (1, s, h, 2 * hd))
-        query = self.q_norm(Slice(3, 0, hd)(qg))
-        gate = reshape(Slice(3, hd, 2 * hd)(qg), (1, s, h * hd))
+        query = self.q_norm(slice_tensor(qg, 3, 0, hd))
+        gate = reshape(slice_tensor(qg, 3, hd, 2 * hd), (1, s, h * hd))
         key = self.k_norm(reshape(self.k_proj(hidden), (1, s, kvh, hd)))
         value = transpose(reshape(self.v_proj(hidden), (1, s, kvh, hd)), (0, 2, 1, 3))
 
         query = transpose(query, (0, 2, 1, 3))
         key = transpose(key, (0, 2, 1, 3))
-        q_rot = RoPE()(Slice(3, 0, rd)(query), cos, sin)
-        k_rot = RoPE()(Slice(3, 0, rd)(key), cos, sin)
-        query = mul(concat((q_rot, Slice(3, rd, hd)(query)), dim=3), hd**-0.5)
-        key = transpose(concat((k_rot, Slice(3, rd, hd)(key)), dim=3), (0, 1, 3, 2))
+        q_rot = self.rope(slice_tensor(query, 3, 0, rd), cos, sin)
+        k_rot = self.rope(slice_tensor(key, 3, 0, rd), cos, sin)
+        q_full = concat((q_rot, slice_tensor(query, 3, rd, hd)), dim=3)
+        k_full = concat((k_rot, slice_tensor(key, 3, rd, hd)), dim=3)
+        query = mul(q_full, hd**-0.5)
+        key = transpose(k_full, (0, 1, 3, 2))
 
         groups = h // kvh
-        scores = MaskedAdd()(group_matmul(query, key, groups, precision=HMFP(8, 8)), attention_mask)
+        raw_scores = group_matmul(query, key, groups, precision=HMFP(8, 8))
+        scores = self.masked_add(raw_scores, attention_mask)
         probs = softmax(scores, dim=-1)
         attended = group_matmul(probs, value, groups, precision=HMFP(8, 8))
         out = reshape(transpose(attended, (0, 2, 1, 3)), (1, s, h * hd))
@@ -363,7 +366,8 @@ class MOSSQwenMLP(nn.Module):
         self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bits=bits, bias=False)
 
     def forward(self, hidden: Tensor) -> Tensor:
-        return self.down_proj(mul(silu(self.gate_proj(hidden)), self.up_proj(hidden)))
+        gated = silu(self.gate_proj(hidden))
+        return self.down_proj(mul(gated, self.up_proj(hidden)))
 
 
 class MOSSLinearLayer(nn.Model):
@@ -382,7 +386,8 @@ class MOSSLinearLayer(nn.Model):
         self.mlp = MOSSQwenMLP(config, bits if ffn_bits is None else ffn_bits)
 
     def forward(self, hidden: Tensor, linear_attn_mask: Tensor, recurrent_state: Tensor) -> Tensor:
-        hidden = add(hidden, self.linear_attn(self.input_layernorm(hidden), linear_attn_mask, recurrent_state))
+        attended = self.linear_attn(self.input_layernorm(hidden), linear_attn_mask, recurrent_state)
+        hidden = add(hidden, attended)
         return add(hidden, self.mlp(self.post_attention_layernorm(hidden)))
 
 
@@ -401,10 +406,9 @@ class MOSSFullLayer(nn.Model):
         self.post_attention_layernorm = Qwen35RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.mlp = MOSSQwenMLP(config, bits if ffn_bits is None else ffn_bits)
 
-    def forward(
-        self, hidden: Tensor, attention_mask: Tensor, cos: Tensor, sin: Tensor
-    ) -> Tensor:
-        hidden = add(hidden, self.self_attn(self.input_layernorm(hidden), attention_mask, cos, sin))
+    def forward(self, hidden: Tensor, attention_mask: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
+        attended = self.self_attn(self.input_layernorm(hidden), attention_mask, cos, sin)
+        hidden = add(hidden, attended)
         return add(hidden, self.mlp(self.post_attention_layernorm(hidden)))
 
 
@@ -413,6 +417,9 @@ class MOSSTextProjEntry(nn.Model):
         self.seq_len = seq_len
         self.norm = Qwen35RMSNorm(text_cfg.hidden_size, eps=text_cfg.rms_norm_eps)
         self.proj = nn.Linear(proj_cfg.text_dim, proj_cfg.dim, bits=bits, bias=True)
+        self._configure_bindings()
+
+    def _configure_bindings(self) -> None:
         self.set_checkpoint_bindings(
             {
                 "norm.weight": CheckpointBinding("language_model.norm.weight", (TensorTransform.add(1),)),
@@ -423,7 +430,8 @@ class MOSSTextProjEntry(nn.Model):
 
     def forward(self, hidden: Tensor, linear_attn_mask: Tensor) -> tuple[Tensor, Tensor]:
         projected = self.proj(self.norm(hidden))
-        mask = mul(sub(reshape(linear_attn_mask, (1, 1, 1, self.seq_len)), 1.0), 65504.0)
+        mask_4d = reshape(linear_attn_mask, (1, 1, 1, self.seq_len))
+        mask = mul(sub(mask_4d, 1.0), 65504.0)
         return projected, mask
 
 
@@ -457,8 +465,12 @@ class MOSSTextProjBlock(nn.Model):
         self.ffn_up = nn.Linear(config.dim, config.ffn_dim, bits=bits, bias=True)
         self.ffn_gate = nn.Linear(config.dim, config.ffn_dim, bits=bits, bias=True)
         self.ffn_down = nn.Linear(config.ffn_dim, config.dim, bits=bits, bias=True)
+        self.rope = RoPE()
+        self.masked_add = MaskedAdd()
+        self._configure_bindings()
 
-        d = config.dim
+    def _configure_bindings(self) -> None:
+        d = self.dim
         self.set_checkpoint_bindings(
             {
                 "q_proj.weight": CheckpointBinding("qkv.weight", (TensorTransform.narrow(axis=0, start=0, length=d),)),
@@ -479,34 +491,43 @@ class MOSSTextProjBlock(nn.Model):
         k = self.k_norm(reshape(self.k_proj(y), (1, s, h, hd)))
         v = transpose(reshape(self.v_proj(y), (1, s, h, hd)), (0, 2, 1, 3))
         cos, sin = self.text_cos.value(), self.text_sin.value()
-        q = mul(transpose(RoPE()(q, cos, sin), (0, 2, 1, 3)), hd**-0.5)
-        k = transpose(RoPE()(k, cos, sin), (0, 2, 3, 1))
-        scores = MaskedAdd()(matmul(q, k, precision=HMFP(8, 8)), text_attention_mask)
+        q = mul(transpose(self.rope(q, cos, sin), (0, 2, 1, 3)), hd**-0.5)
+        k = transpose(self.rope(k, cos, sin), (0, 2, 3, 1))
+        scores = self.masked_add(matmul(q, k, precision=HMFP(8, 8)), text_attention_mask)
         probs = softmax(scores, dim=-1)
         attended = matmul(probs, v, precision=HMFP(8, 8))
         attn_out = self.proj(reshape(transpose(attended, (0, 2, 1, 3)), (1, s, self.dim)))
         hidden = add(hidden, attn_out)
 
         y2 = self.norm2(hidden)
-        return add(hidden, self.ffn_down(_situ(self.ffn_up(y2), self.ffn_gate(y2))))
+        ffn_hidden = situ(self.ffn_up(y2), self.ffn_gate(y2))
+        return add(hidden, self.ffn_down(ffn_hidden))
 
 
-def build_text_encoder(
+def compose_text_encoder(
+    builder: GraphBuilder,
+    graph: tir.GraphBuilder,
     text_config: TextConfig,
     proj_config: TextProjectionConfig,
     *,
-    text_length: int = 1024,
-    bits: int = 8,
-    attention_bits: int | None = None,
-    ffn_bits: int | None = None,
-) -> ComponentGraph:
-    if text_length < 64 or text_length % 64:
-        raise ValueError("MOSS Image text_length must be a positive multiple of 64")
-    linear_indices = text_config.linear_indices
-
-    builder = GraphBuilder(bits)
-    linear_layer = MOSSLinearLayer(text_config, text_length, bits, attention_bits=attention_bits, ffn_bits=ffn_bits)
-    full_layer = MOSSFullLayer(text_config, text_length, bits, attention_bits=attention_bits, ffn_bits=ffn_bits)
+    inputs_embeds: tir.TensorHandle,
+    attention_mask: tir.TensorHandle,
+    linear_attn_mask: tir.TensorHandle,
+    cos: tir.TensorHandle,
+    sin: tir.TensorHandle,
+    states: tuple[tir.TensorHandle, ...],
+    text_length: int,
+    bits: int,
+    attention_bits: int | None,
+    ffn_bits: int | None,
+) -> tir.TensorHandle:
+    """Register Qwen3.5 hybrid text layers and fused 2-block projection stages."""
+    linear_layer = MOSSLinearLayer(
+        text_config, text_length, bits, attention_bits=attention_bits, ffn_bits=ffn_bits
+    )
+    full_layer = MOSSFullLayer(
+        text_config, text_length, bits, attention_bits=attention_bits, ffn_bits=ffn_bits
+    )
     layer_stages = [
         builder.stage(
             linear_layer if kind == "linear_attention" else full_layer,
@@ -522,26 +543,6 @@ def build_text_encoder(
         indices=range(proj_config.num_blocks),
     )
 
-    state_spec = tir.TensorSpec(
-        (
-            1,
-            text_config.linear_num_value_heads,
-            text_config.linear_key_head_dim,
-            text_config.linear_value_head_dim,
-        )
-    )
-    inputs: dict[str, tir.TensorSpec] = {
-        "inputs_embeds": tir.TensorSpec((1, text_length, text_config.hidden_size)),
-        "attention_mask": tir.TensorSpec((1, 1, text_length, text_length)),
-        "linear_attn_mask": tir.TensorSpec((1, text_length)),
-        "cos": tir.TensorSpec((1, 1, text_length, text_config.rotary_dim)),
-        "sin": tir.TensorSpec((1, 1, text_length, text_config.rotary_dim)),
-    }
-    for i in range(len(linear_indices)):
-        inputs[f"past_recurrent_state_{i}"] = state_spec
-
-    graph = tir.GraphBuilder(inputs)
-    inputs_embeds, attention_mask, linear_attn_mask, cos, sin, *states = graph.inputs
     hidden = inputs_embeds
     state_cursor = 0
     for kind, stage in zip(text_config.layer_types, layer_stages, strict=True):
@@ -553,12 +554,4 @@ def build_text_encoder(
     projected, text_mask = graph.call(proj_entry, hidden, linear_attn_mask, outputs=2)
     with graph.loop(proj_config.num_blocks):
         projected = graph.call(proj_blocks, projected, text_mask, outputs=(projected,))
-    program = graph.build({"text_tokens": projected})
-
-    return builder.finish(
-        f"text_encoder_{text_length}",
-        "text_encoder",
-        program,
-        inputs,
-        {"text_tokens": tir.TensorSpec((1, text_length, proj_config.dim))},
-    )
+    return projected

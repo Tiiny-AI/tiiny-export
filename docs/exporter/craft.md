@@ -7,12 +7,7 @@ Each component declares its static schedule, shape buckets, and checkpoint bindi
 
 Full export, stage reruns, and `package` all go through `tiiny-export`. Every Craft build group returns a `CraftBundle` containing bucket HMM graphs, `ports.json` manifests, and unified `<component>/{weights.bin,weights.bin.json}` weight packages.
 
-Standalone model inspection and compile helpers are available via:
-
-```bash
-python -m tiiny_export.exporters.<family>.<model>.craft.export mlir|compile \
-  --model-dir <hf-model-dir> --output-dir <out-dir>
-```
+Ad-hoc MLIR inspection and single-component compilation can invoke `<Model>CraftPipeline.export_mlir()` / `.compile()` directly from an external script (families that still define a standalone `main()` also accept `python -m tiiny_export.exporters.<family>.<model>.craft.export mlir|compile`).
 
 Graph compilation keeps the weight resolver in the parent process; parallel workers compile individual buckets and return prepared handles, and the parent materializes real weights once per shared bundle.
 

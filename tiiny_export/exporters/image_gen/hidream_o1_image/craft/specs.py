@@ -81,24 +81,14 @@ def build_component_specs(cfg: HiDreamO1Config) -> list[ComponentSpec]:
 def build_groups(
     cfg: HiDreamO1Config, *, int8: bool = False, quant_groups: dict | None = None
 ) -> list[CraftBuildGroup]:
+    del cfg
     weights = quantization_options(int8=int8, quant_groups=quant_groups)
-    max_image = max(cfg.image_token_buckets)
-    max_ref = max(cfg.reference_image_token_buckets, key=lambda pair: pair[0] + pair[1])
-    params = dict(
-        text_sequence_length=cfg.text_sequence_length,
-        reference_prefix_capacity=cfg.reference_prefix_capacity,
-        image_token_buckets=(max_image,),
-        reference_image_token_buckets=(max_ref,),
-        max_patch_tokens=cfg.vision_patch_token_capacity,
-        bits=8 if int8 else 4,
-    )
     return [
         CraftBuildGroup(
             name="denoiser",
             components=DENOISER_COMPONENTS,
             export_fn=_export_bundle,
             params={
-                **params,
                 "components": DENOISER_COMPONENTS,
                 "weight_options": {comp: weights[comp] for comp in DENOISER_COMPONENTS},
             },
@@ -109,7 +99,6 @@ def build_groups(
             components=("vision",),
             export_fn=_export_bundle,
             params={
-                **params,
                 "components": ("vision",),
                 "weight_options": {"vision": weights["vision"]},
             },

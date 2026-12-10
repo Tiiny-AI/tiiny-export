@@ -1,12 +1,15 @@
+"""Component-pipeline exporter for Stable Diffusion 3.5."""
+
 from __future__ import annotations
 
 import os
 import shutil
-from typing import Callable
+from collections.abc import Callable
+from typing import Any
 
 from tiiny_export.core.postprocess import copy_tokenizer_files
 from tiiny_export.exporters.common.component_pipeline import BaseComponentPipelineExporter
-from tiiny_export.exporters.common.component_spec import ArtifactRegistry, ComponentSpec
+from tiiny_export.exporters.common.component_spec import ArtifactRegistry, ComponentSpec, CraftBuildGroup
 from tiiny_export.exporters.image_gen.stable_diffusion_3_5.config_builder import SD35ConfigBuilder
 from tiiny_export.exporters.image_gen.stable_diffusion_3_5.specs import MODELS
 
@@ -32,7 +35,7 @@ class SD35Exporter(BaseComponentPipelineExporter):
         model_dir: str | None = None,
         int8: bool = False,
         quant_groups: dict | None = None,
-        **_kwargs,
+        **_kwargs: Any,
     ) -> None:
         self.config = MODELS[model_type]
         self.model_type = model_type
@@ -55,7 +58,7 @@ class SD35Exporter(BaseComponentPipelineExporter):
 
         return build_craft_specs(self.config)
 
-    def _build_craft_groups(self):
+    def _build_craft_groups(self) -> list[CraftBuildGroup]:
         from tiiny_export.exporters.image_gen.stable_diffusion_3_5.craft.specs import (
             build_groups as build_craft_groups,
         )
@@ -81,7 +84,7 @@ class SD35Exporter(BaseComponentPipelineExporter):
         if os.path.isdir(source):
             shutil.copytree(source, target, dirs_exist_ok=True)
 
-    def _build_config(self, registry: ArtifactRegistry) -> dict:
+    def _build_config(self, registry: ArtifactRegistry) -> dict[str, Any]:
         return SD35ConfigBuilder(
             self.model_type,
             output_dir=self.hmm_target_dir,
@@ -94,5 +97,5 @@ class SD35Exporter(BaseComponentPipelineExporter):
         return [self._copy_runtime_assets]
 
 
-def create_exporter(model_type: str, **kwargs) -> SD35Exporter:
+def create_exporter(model_type: str, **kwargs: Any) -> SD35Exporter:
     return SD35Exporter(model_type, **kwargs)

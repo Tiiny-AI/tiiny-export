@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -634,10 +634,9 @@ def build_gemma4_dynamic_vision_encoder(
     )
     context = graph.buffer(tir.TensorSpec(qkv_shape), name="vision_context")
     tiles, head_tile = preferred_static_attention_config(heads, dim, capacity=capacity)
-    attention = replace(
-        bindings.stage(StaticAttentionStage(tiles=tiles, head_tile=head_tile, prescaled=True)),
+    attention = bindings.stage(
+        StaticAttentionStage(tiles=tiles, head_tile=head_tile, prescaled=True),
         native_io=True,
-        codegen_backend="cpp-v2",
     )
 
     def emit_layer(source: Any, target: Any, indices: Sequence[int], layer: Any) -> None:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 from pathlib import Path
 from typing import Any
@@ -10,9 +9,6 @@ from typing import Any
 import tiiny_ir as tir
 
 from tiiny_craft.weights.registry import BindingRegistry
-from tiiny_export.core.diagnostics import run_context
-from tiiny_export.core.io import write_json
-from tiiny_export.core.quantization import parse_quant_groups
 from tiiny_export.exporters.common.craft import (
     CraftExportPipeline,
     CraftGraphSpec,
@@ -22,17 +18,22 @@ from tiiny_export.exporters.common.craft import (
     format_graph_name,
     materialize_lookup_assets,
 )
-from tiiny_export.exporters.image_gen.ernie_image.craft.dynamic_transformer import build_dynamic_transformer
-from tiiny_export.exporters.image_gen.ernie_image.craft.specs import quantization_options
-from tiiny_export.exporters.image_gen.ernie_image.craft.text_encoder import TextConfig, build_text_encoder
-from tiiny_export.exporters.image_gen.ernie_image.craft.transformer import TransformerConfig
-from tiiny_export.exporters.image_gen.ernie_image.craft.vae import VAEConfig, build_vae
-from tiiny_export.exporters.image_gen.ernie_image.craft.weights import ErnieImageWeightResolver
+from tiiny_export.exporters.common.craft.graph import ComponentGraph
+from tiiny_export.exporters.image_gen.ernie_image.specs import MODELS, parse_size
+
+from .graph import build_text_encoder, build_transformer, build_vae
+from .specs import dynamic_image_capacity, max_dynamic_position_size, quantization_options
+from .text_encoder import TextConfig
+from .transformer import TransformerConfig
+from .vae import VAEConfig
+from .weights import ErnieImageWeightResolver
 
 
 COMPONENTS = ("text_encoder", "transformer", "vae")
-IMAGE_TOKEN_CAPACITIES = (6144,)
-MAX_POSITION_SIZE = (1536, 1536)
+_MODEL_CONFIG = MODELS["ernie_image_turbo"]
+_IMAGE_TOKEN_CAPACITIES = (dynamic_image_capacity(_MODEL_CONFIG),)
+_MAX_POSITION_SIZE = max_dynamic_position_size(_MODEL_CONFIG)
+_VAE_TILE_SIZES = tuple((parse_size(size)[1], parse_size(size)[0]) for size in _MODEL_CONFIG.vae_tile_sizes)
 
 
 def build_options(component: str, *, num_text_layers: int = 25) -> tir.BuildOptions:
@@ -61,64 +62,68 @@ class ErnieImageCraftPipeline(CraftExportPipeline):
         model_dir: str | Path,
         model_name: str = "ernie_image_turbo",
         components: tuple[str, ...] = COMPONENTS,
-        context_length: int = 512,
-        input_sequence_length: int = 256,
-        image_token_capacities: tuple[int, ...] = IMAGE_TOKEN_CAPACITIES,
-        max_position_size: tuple[int, int] = MAX_POSITION_SIZE,
-        vae_tile_sizes: tuple[tuple[int, int], ...] = ((512, 512),),
-        bits: int = 8,
         weight_options: dict[str, dict[str, int]] | None = None,
     ) -> None:
         super().__init__(model_dir=model_dir, model_name=model_name)
-        if type(bits) is not int or bits not in (4, 8):
-            raise ValueError("weight precision must be 4 or 8 bits")
         selected = tuple(components)
-        caps = tuple(int(c) for c in image_token_capacities)
-        max_pos = (int(max_position_size[0]), int(max_position_size[1]))
-        tiles = tuple((int(h), int(w)) for h, w in vae_tile_sizes)
+        resolved_weights = quantization_options(int8=False) if weight_options is None else weight_options
         if not selected or len(set(selected)) != len(selected) or set(selected) - set(COMPONENTS):
             raise ValueError("components must be a nonempty, unique selection of ERNIE Image components")
-        if not caps or len(set(caps)) != len(caps):
-            raise ValueError("image_token_capacities must be nonempty and unique")
-        if not tiles or len(set(tiles)) != len(tiles):
-            raise ValueError("vae_tile_sizes must be nonempty and unique")
+        if any(bit not in (4, 8) for group_opts in resolved_weights.values() for bit in group_opts.values()):
+            raise ValueError("weight precision must be 4 or 8 bits")
         self.components = selected
-        self.context_length = int(context_length)
-        self.input_sequence_length = int(input_sequence_length)
-        self.image_token_capacities = caps
-        self.max_position_size = max_pos
-        self.vae_tile_sizes = tiles
-        self.bits = bits
-        self.weight_options = quantization_options(int8=bits == 8) if weight_options is None else weight_options
+        self.weight_options = resolved_weights
 
     def worker_kwargs(self) -> dict[str, Any]:
         return {
             **super().worker_kwargs(),
             "components": list(self.components),
-            "context_length": self.context_length,
-            "input_sequence_length": self.input_sequence_length,
-            "image_token_capacities": list(self.image_token_capacities),
-            "max_position_size": list(self.max_position_size),
-            "vae_tile_sizes": [list(size) for size in self.vae_tile_sizes],
-            "bits": self.bits,
             "weight_options": self.weight_options,
         }
 
-    def _build_text_encoder_spec(self) -> CraftGraphSpec:
-        config = TextConfig.from_dict(
+    def _load_text_config(self) -> TextConfig:
+        return TextConfig.from_dict(
             json.loads((self.model_dir / "text_encoder" / "config.json").read_text(encoding="utf-8"))
         )
+
+    def _load_transformer_config(self) -> TransformerConfig:
+        return TransformerConfig.from_dict(
+            json.loads((self.model_dir / "transformer" / "config.json").read_text(encoding="utf-8"))
+        )
+
+    def _load_vae_config(self) -> VAEConfig:
+        return VAEConfig.from_dict(
+            json.loads((self.model_dir / "vae" / "config.json").read_text(encoding="utf-8"))
+        )
+
+    def _wrap_built_graph(self, built: ComponentGraph, *, bucket: str, graph_name: str) -> CraftGraphSpec:
+        return CraftGraphSpec(
+            component=built.component,
+            bucket=bucket,
+            name=graph_name,
+            weight_group=built.component,
+            program=built.program,
+            registry=built.registry,
+            compile_options=build_options(built.component),
+            inputs=built.inputs,
+            outputs=built.outputs,
+        )
+
+    def _build_text_encoder_spec(self) -> CraftGraphSpec:
+        config = self._load_text_config()
+        context_length = _MODEL_CONFIG.context_length
+        input_sequence_length = _MODEL_CONFIG.input_sequence_length
         definition = build_text_encoder(
             config,
-            context_length=self.context_length,
-            input_sequence_length=self.input_sequence_length,
+            context_length=context_length,
+            input_sequence_length=input_sequence_length,
             **self.weight_options["text_encoder"],
         )
         return CraftGraphSpec(
             component="text_encoder",
             bucket="__default__",
             name=format_graph_name(
-                self.model_name, "text_encoder", f"ctx{self.context_length}_seq{self.input_sequence_length}"
+                self.model_name, "text_encoder", f"ctx{context_length}_seq{input_sequence_length}"
             ),
             weight_group="text_encoder",
             program=definition.program,
@@ -127,75 +132,63 @@ class ErnieImageCraftPipeline(CraftExportPipeline):
         )
 
     def _build_transformer_spec(self, capacity: int) -> CraftGraphSpec:
-        config = json.loads((self.model_dir / "transformer" / "config.json").read_text(encoding="utf-8"))
-        built = build_dynamic_transformer(
-            TransformerConfig.from_dict(config),
+        context_length = _MODEL_CONFIG.context_length
+        built = build_transformer(
+            self._load_transformer_config(),
             image_token_capacity=capacity,
-            max_position_size=self.max_position_size,
-            context_length=self.context_length,
+            max_position_size=_MAX_POSITION_SIZE,
+            context_length=context_length,
             **self.weight_options["transformer"],
         )
-        return CraftGraphSpec(
-            component="transformer",
+        return self._wrap_built_graph(
+            built,
             bucket=f"dynamic_{capacity}",
-            name=format_graph_name(self.model_name, "transformer", f"ctx{self.context_length}_dynamic_{capacity}"),
-            weight_group="transformer",
-            program=built.program,
-            registry=built.registry,
-            compile_options=build_options("transformer"),
-            inputs=built.inputs,
-            outputs=built.outputs,
+            graph_name=format_graph_name(self.model_name, "transformer", f"ctx{context_length}_dynamic_{capacity}"),
         )
 
     def _build_vae_spec(self, tile_h: int, tile_w: int) -> CraftGraphSpec:
-        config = json.loads((self.model_dir / "vae" / "config.json").read_text(encoding="utf-8"))
         built = build_vae(
-            VAEConfig.from_dict(config),
+            self._load_vae_config(),
             tile_size=(tile_h, tile_w),
             **self.weight_options["vae"],
         )
-        return CraftGraphSpec(
-            component="vae",
+        return self._wrap_built_graph(
+            built,
             bucket=f"{tile_w}:{tile_h}",
-            name=format_graph_name(self.model_name, "vae", f"{tile_w}x{tile_h}"),
-            weight_group="vae",
-            program=built.program,
-            registry=built.registry,
-            compile_options=build_options("vae"),
-            inputs=built.inputs,
-            outputs=built.outputs,
+            graph_name=format_graph_name(self.model_name, "vae", f"{tile_w}x{tile_h}"),
         )
 
     def graph_entries(self) -> list[GraphEntry]:
         entries: list[GraphEntry] = []
-        for component in self.components:
-            if component == "text_encoder":
+        context_length = _MODEL_CONFIG.context_length
+        input_sequence_length = _MODEL_CONFIG.input_sequence_length
+        if "text_encoder" in self.components:
+            entries.append(
+                GraphEntry(
+                    format_graph_name(
+                        self.model_name, "text_encoder", f"ctx{context_length}_seq{input_sequence_length}"
+                    ),
+                    self._build_text_encoder_spec,
+                )
+            )
+        if "transformer" in self.components:
+            for cap in _IMAGE_TOKEN_CAPACITIES:
                 entries.append(
                     GraphEntry(
                         format_graph_name(
-                            self.model_name, "text_encoder", f"ctx{self.context_length}_seq{self.input_sequence_length}"
+                            self.model_name, "transformer", f"ctx{context_length}_dynamic_{cap}"
                         ),
-                        self._build_text_encoder_spec,
+                        lambda c=cap: self._build_transformer_spec(c),
                     )
                 )
-            elif component == "transformer":
-                for cap in self.image_token_capacities:
-                    entries.append(
-                        GraphEntry(
-                            format_graph_name(
-                                self.model_name, "transformer", f"ctx{self.context_length}_dynamic_{cap}"
-                            ),
-                            lambda c=cap: self._build_transformer_spec(c),
-                        )
+        if "vae" in self.components:
+            for tile_h, tile_w in _VAE_TILE_SIZES:
+                entries.append(
+                    GraphEntry(
+                        format_graph_name(self.model_name, "vae", f"{tile_w}x{tile_h}"),
+                        lambda th=tile_h, tw=tile_w: self._build_vae_spec(th, tw),
                     )
-            else:
-                for tile_h, tile_w in self.vae_tile_sizes:
-                    entries.append(
-                        GraphEntry(
-                            format_graph_name(self.model_name, "vae", f"{tile_w}x{tile_h}"),
-                            lambda th=tile_h, tw=tile_w: self._build_vae_spec(th, tw),
-                        )
-                    )
+                )
         return entries
 
     def create_resolver(
@@ -209,9 +202,7 @@ class ErnieImageCraftPipeline(CraftExportPipeline):
     def lookup_assets(self) -> dict[str, LookupAsset]:
         if "text_encoder" not in self.components:
             return {}
-        config = TextConfig.from_dict(
-            json.loads((self.model_dir / "text_encoder" / "config.json").read_text(encoding="utf-8"))
-        )
+        config = self._load_text_config()
         return {
             "token_embedding.safetensors": LookupAsset(
                 source=config.checkpoint_namespace + "model.embed_tokens.weight",
@@ -237,77 +228,8 @@ def export_craft_bundle(
     output_dir: str,
     cache_dir: str,
     debug_dir: str | None = None,
-    **options,
+    **options: Any,
 ):
     """Build and materialize ERNIE Image's CraftBundle; the pipeline owns publication."""
     pipeline = ErnieImageCraftPipeline(model_dir=model_dir, model_name=model_name, **options)
     return pipeline.export_bundle(output_dir=output_dir, cache_dir=cache_dir, debug_dir=debug_dir)
-
-
-def _size(value: str) -> tuple[int, int]:
-    try:
-        height, width = (int(part) for part in value.lower().split("x"))
-    except ValueError as error:
-        raise argparse.ArgumentTypeError("expected HEIGHTxWIDTH") from error
-    if min(height, width) <= 0 or height % 16 or width % 16:
-        raise argparse.ArgumentTypeError("dimensions must be positive multiples of 16")
-    return height, width
-
-
-def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    commands = parser.add_subparsers(dest="action", required=True)
-    common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--model-dir", required=True)
-    common.add_argument("--output-dir", required=True)
-    common.add_argument("--model-name")
-    common.add_argument("--components", nargs="+", choices=COMPONENTS, default=COMPONENTS)
-    common.add_argument("--context-length", type=int, default=512)
-    common.add_argument("--input-sequence-length", type=int, default=256)
-    common.add_argument("--image-token-capacities", type=int, nargs="+", default=IMAGE_TOKEN_CAPACITIES)
-    common.add_argument("--max-position-size", type=_size, default=MAX_POSITION_SIZE, metavar="HEIGHTxWIDTH")
-    common.add_argument("--vae-tile-sizes", type=_size, nargs="+", default=((512, 512),), metavar="HEIGHTxWIDTH")
-    common.add_argument("--int8", action="store_true")
-    common.add_argument("--quant-groups", type=parse_quant_groups)
-    common.add_argument("--emit-ir", choices=("auto", "always", "never"), default="auto")
-    common.add_argument("--max-concurrent", type=int, default=2, help="Maximum independent graph compiler processes")
-    common.add_argument("--cache-dir")
-    commands.add_parser("mlir", parents=[common], help="Emit verified MLIR without reading model parameters")
-    commands.add_parser("compile", parents=[common], help="Compile representative graph parameters")
-    args = vars(parser.parse_args(argv))
-    action = args.pop("action")
-    output_dir = Path(args.pop("output_dir"))
-    cache_dir = args.pop("cache_dir") or str(output_dir / "cache")
-    limit = args.pop("max_concurrent")
-    emit_ir = args.pop("emit_ir")
-    if limit < 0:
-        parser.error("--max-concurrent must be nonnegative")
-    args["model_name"] = args["model_name"] or Path(args["model_dir"]).resolve().name
-    args["components"] = tuple(args["components"])
-    args["image_token_capacities"] = tuple(args["image_token_capacities"])
-    args["vae_tile_sizes"] = tuple(args["vae_tile_sizes"])
-    args["weight_options"] = quantization_options(
-        int8=args.pop("int8"),
-        quant_groups=args.pop("quant_groups"),
-    )
-    pipeline = ErnieImageCraftPipeline(**args)
-    with run_context(output_dir, {"action": action, "cache_dir": cache_dir, **args}, max_concurrent=limit):
-        if action == "mlir":
-            document = pipeline.export_mlir(output_dir)
-            print(f"Exported {len(document['graphs'])} graphs to {output_dir}", flush=True)
-            return
-        _, compiled, _ = pipeline.compile(
-            cache_dir=cache_dir,
-            debug_dir=output_dir / "ir",
-            max_concurrent=limit,
-            emit_ir=emit_ir,
-        )
-        write_json(
-            output_dir / "compile.json",
-            {"graphs": [{"name": graph.name, "report": graph.report} for graph in compiled]},
-        )
-        print(f"Compiled {len(compiled)} graphs to {output_dir}", flush=True)
-
-
-if __name__ == "__main__":
-    main()

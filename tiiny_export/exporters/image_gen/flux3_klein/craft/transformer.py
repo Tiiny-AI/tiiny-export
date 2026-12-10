@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal
+from math import gcd
+from typing import Any, Literal
+
+import tiiny_ir as tir
 
 from tiiny_craft import (
     HMFP,
     CheckpointBinding,
-    Slice,
+    RoPE,
     Tensor,
     TensorTransform,
     add,
@@ -17,11 +21,26 @@ from tiiny_craft import (
     nn,
     reshape,
     silu,
+    slice_tensor,
+    transpose,
+)
+from tiiny_export.exporters.common.craft.attention import (
+    StaticAttentionStage,
+    pack_kv_if_hmfp8,
+    qkv_workspace_specs,
 )
 from tiiny_export.exporters.common.craft.graph import (
+    GraphBuilder,
     interleaved_to_half_rotate_norm,
     interleaved_to_half_rotate_proj,
 )
+from tiiny_export.exporters.common.craft.schedule import (
+    CopyHidden,
+    append_ping_pong_layers,
+    copy_windowed_prefix,
+)
+
+from ..specs import SPLIT_MODE_SLOTS
 
 
 StreamMode = Literal["image", "reference", "text"]
@@ -109,6 +128,9 @@ class Flux3ModeModulation(nn.Module):
         self.shift_proj = nn.Linear(hidden, hidden, bits=bits, bias=False)
         self.scale_proj = nn.Linear(hidden, hidden, bits=bits, bias=False)
         self.gate_proj = nn.Linear(hidden, hidden, bits=bits, bias=False)
+        self._configure_bindings(hidden, source_key, absolute)
+
+    def _configure_bindings(self, hidden: int, source_key: str, absolute: bool) -> None:
         self.set_checkpoint_bindings(
             {
                 "shift_proj.weight": CheckpointBinding(
@@ -129,7 +151,8 @@ class Flux3ModeModulation(nn.Module):
 
 
 class Flux3AttentionQKV(nn.Module):
-    def __init__(self, config: TransformerConfig, *, bits: int) -> None:
+    def __init__(self, config: TransformerConfig, *, tokens: int, bits: int) -> None:
+        self.tokens = tokens
         self.heads = config.heads
         self.head_dim = config.head_dim
         self.hidden = config.hidden
@@ -138,6 +161,7 @@ class Flux3AttentionQKV(nn.Module):
         self.v_proj = nn.Linear(self.hidden, self.hidden, bits=bits, bias=False)
         self.query_norm = nn.RMSNorm(self.head_dim, eps=config.eps)
         self.key_norm = nn.RMSNorm(self.head_dim, eps=config.eps)
+        self.rope = RoPE()
 
     @staticmethod
     def binding_map(config: TransformerConfig) -> dict[str, CheckpointBinding]:
@@ -150,6 +174,15 @@ class Flux3AttentionQKV(nn.Module):
             "query_norm.weight": CheckpointBinding("norm.query_norm.scale", norm_tf),
             "key_norm.weight": CheckpointBinding("norm.key_norm.scale", norm_tf),
         }
+
+    def forward(self, normalized: Tensor, cosine: Tensor, sine: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+        qkv_shape = (1, self.tokens, self.heads, self.head_dim)
+        q_normed = self.query_norm(reshape(self.q_proj(normalized), qkv_shape))
+        k_normed = self.key_norm(reshape(self.k_proj(normalized), qkv_shape))
+        query = mul(transpose(self.rope(q_normed, cosine, sine), (0, 2, 1, 3)), self.head_dim**-0.5)
+        key = transpose(self.rope(k_normed, cosine, sine), (0, 2, 1, 3))
+        value = transpose(reshape(self.v_proj(normalized), qkv_shape), (0, 2, 1, 3))
+        return query, key, value
 
 
 class Flux3AttentionOut(nn.Module):
@@ -164,6 +197,9 @@ class Flux3AttentionOut(nn.Module):
                 "attn_out.weight", (TensorTransform.scale(1.0 / residual_scale),)
             ),
         }
+
+    def forward(self, context: Tensor) -> Tensor:
+        return self.attn_out(context)
 
 
 class Flux3FeedForward(nn.Module):
@@ -199,6 +235,9 @@ class Flux3StreamTimeEmbedder(nn.Model):
         self.timestep_channels = config.timestep_channels
         self.time_in = Flux3TimeMLP(config.timestep_channels, config.hidden, bits)
         self.ref_time_in = Flux3TimeMLP(config.timestep_channels, config.hidden, bits)
+        self._configure_bindings()
+
+    def _configure_bindings(self) -> None:
         self.set_checkpoint_bindings(
             {
                 "time_in.in_layer.weight": CheckpointBinding("time_in.in_layer.weight", absolute=True),
@@ -210,10 +249,10 @@ class Flux3StreamTimeEmbedder(nn.Model):
 
     def forward(self, timestep_frequency: Tensor) -> Tensor:
         t_cur = reshape(
-            Slice(0, self.time_row, self.time_row + 1)(timestep_frequency),
+            slice_tensor(timestep_frequency, 0, self.time_row, self.time_row + 1),
             (1, 1, self.timestep_channels),
         )
-        t_ref = reshape(Slice(0, 2, 3)(timestep_frequency), (1, 1, self.timestep_channels))
+        t_ref = reshape(slice_tensor(timestep_frequency, 0, 2, 3), (1, 1, self.timestep_channels))
         return add(self.time_in(t_cur), self.ref_time_in(t_ref))
 
 
@@ -232,6 +271,9 @@ class Flux3InputProjection(nn.Model):
         in_ch = config.in_channels_image if mode == "image" else config.in_channels_reference
         emb_key = "image" if mode == "image" else "image_cond"
         self.input_projection = nn.Linear(in_ch, config.hidden, bits=bits, bias=False)
+        self._configure_bindings(emb_key, residual_scale)
+
+    def _configure_bindings(self, emb_key: str, residual_scale: float) -> None:
         self.set_checkpoint_bindings(
             {
                 "input_projection.weight": CheckpointBinding(
@@ -281,6 +323,9 @@ class Flux3OutputHead(nn.Model):
         self.scale_proj = nn.Linear(hidden, hidden, bits=bits, bias=False)
         self.norm = dit_layer_norm(config, residual_scale)
         self.linear = nn.Linear(hidden, config.out_channels, bits=bits, bias=False)
+        self._configure_bindings(hidden)
+
+    def _configure_bindings(self, hidden: int) -> None:
         self.set_checkpoint_bindings(
             {
                 "shift_proj.weight": CheckpointBinding(
@@ -303,3 +348,434 @@ class Flux3OutputHead(nn.Model):
         scale = self.scale_proj(activated)
         normalized = add(mul(self.norm(hidden_states), add(scale, 1.0)), shift)
         return self.linear(normalized)
+
+
+class WindowProjection(Flux3InputProjection):
+    def __init__(
+        self,
+        config: TransformerConfig,
+        tokens: int,
+        *,
+        mode: StreamMode,
+        residual_scale: float,
+        bits: int,
+    ) -> None:
+        super().__init__(config, mode=mode, residual_scale=residual_scale, bits=bits)
+        self.tokens = tokens
+
+    def forward(self, tokens: Tensor) -> Tensor:
+        return tokens if self.input_projection is None else self.input_projection(tokens)
+
+
+class WindowQKV(nn.Model):
+    def __init__(
+        self,
+        config: TransformerConfig,
+        tokens: int,
+        *,
+        residual_scale: float,
+        bits: int,
+        attention_bits: int | None = None,
+        ffn_bits: int | None = None,
+    ) -> None:
+        del ffn_bits
+        self.tokens = tokens
+        self.layer_norm = dit_layer_norm(config, residual_scale)
+        self.attention = Flux3AttentionQKV(
+            config,
+            tokens=tokens,
+            bits=bits if attention_bits is None else attention_bits,
+        )
+        self._configure_bindings(config)
+
+    def _configure_bindings(self, config: TransformerConfig) -> None:
+        self.set_checkpoint_bindings(
+            {f"attention.{k}": v for k, v in Flux3AttentionQKV.binding_map(config).items()}
+        )
+
+    def forward(
+        self, hidden: Tensor, cosine: Tensor, sine: Tensor, shift: Tensor, scale: Tensor
+    ) -> tuple[Tensor, Tensor, Tensor]:
+        normalized = add(mul(self.layer_norm(hidden), add(scale, 1.0)), shift)
+        q, k, v = self.attention(normalized, cosine, sine)
+        k, v = pack_kv_if_hmfp8(k, v, kv_precision="hmfp8")
+        return q, k, v
+
+
+class WindowPost(nn.Model):
+    def __init__(
+        self,
+        config: TransformerConfig,
+        tokens: int,
+        *,
+        residual_scale: float,
+        bits: int,
+        attention_bits: int | None = None,
+        ffn_bits: int | None = None,
+    ) -> None:
+        self.tokens = tokens
+        self.layer_norm = dit_layer_norm(config, residual_scale)
+        self.attention = Flux3AttentionOut(
+            config,
+            bits=bits if attention_bits is None else attention_bits,
+        )
+        self.feed_forward = Flux3FeedForward(
+            config,
+            bits=bits if ffn_bits is None else ffn_bits,
+        )
+        self._configure_bindings(config, residual_scale)
+
+    def _configure_bindings(self, config: TransformerConfig, residual_scale: float) -> None:
+        self.set_checkpoint_bindings(
+            {
+                **{f"attention.{k}": v for k, v in Flux3AttentionOut.binding_map(residual_scale).items()},
+                **{f"feed_forward.{k}": v for k, v in Flux3FeedForward.binding_map(config, residual_scale).items()},
+            }
+        )
+
+    def forward(
+        self, hidden: Tensor, context: Tensor, shift: Tensor, scale: Tensor, gate: Tensor
+    ) -> Tensor:
+        normalized = add(mul(self.layer_norm(hidden), add(scale, 1.0)), shift)
+        merged = reshape(transpose(context, (0, 2, 1, 3)), (1, self.tokens, self.attention.hidden))
+        # Flux3 branches share AdaLN; FFN does not consume the attention residual.
+        delta = add(self.attention(merged), self.feed_forward(normalized))
+        return add(hidden, mul(gate, delta))
+
+
+class JointQKV(WindowQKV):
+    def __init__(
+        self,
+        config: TransformerConfig,
+        tokens: int,
+        *,
+        residual_scale: float,
+        bits: int,
+        attention_bits: int | None = None,
+        ffn_bits: int | None = None,
+    ) -> None:
+        super().__init__(
+            config,
+            tokens,
+            residual_scale=residual_scale,
+            bits=bits,
+            attention_bits=attention_bits,
+            ffn_bits=ffn_bits,
+        )
+        self.select = Flux3JointModulationSelect()
+
+    def forward(
+        self,
+        hidden: Tensor,
+        cosine: Tensor,
+        sine: Tensor,
+        selector: Tensor,
+        shift: Tensor,
+        scale: Tensor,
+        gate: Tensor,
+    ) -> tuple[Tensor, Tensor, Tensor]:
+        shift_sel, scale_sel, _ = self.select(selector, shift, scale, gate)
+        return super().forward(hidden, cosine, sine, shift_sel, scale_sel)
+
+
+class JointPost(WindowPost):
+    def __init__(
+        self,
+        config: TransformerConfig,
+        tokens: int,
+        *,
+        residual_scale: float,
+        bits: int,
+        attention_bits: int | None = None,
+        ffn_bits: int | None = None,
+    ) -> None:
+        super().__init__(
+            config,
+            tokens,
+            residual_scale=residual_scale,
+            bits=bits,
+            attention_bits=attention_bits,
+            ffn_bits=ffn_bits,
+        )
+        self.select = Flux3JointModulationSelect()
+
+    def forward(
+        self,
+        hidden: Tensor,
+        context: Tensor,
+        selector: Tensor,
+        shift: Tensor,
+        scale: Tensor,
+        gate: Tensor,
+    ) -> Tensor:
+        shift_sel, scale_sel, gate_sel = self.select(selector, shift, scale, gate)
+        return super().forward(hidden, context, shift_sel, scale_sel, gate_sel)
+
+
+class WindowOutput(Flux3OutputHead):
+    pass
+
+
+def _append_trunk(
+    graph: tir.GraphBuilder,
+    builder: GraphBuilder,
+    config: TransformerConfig,
+    *,
+    hidden: tir.TensorHandle,
+    rope_cos: tir.TensorHandle,
+    rope_sin: tir.TensorHandle,
+    attention_mask: tir.TensorHandle,
+    active_tokens: tir.TensorHandle,
+    mode_selector: tir.TensorHandle | None,
+    tokens: int,
+    prefix: str,
+    depth: int,
+    modulation: tuple[tir.TensorHandle, ...],
+    residual_scale: float,
+    bits: int,
+    attention_bits: int | None,
+    ffn_bits: int | None,
+    prepared: bool = False,
+) -> tir.TensorHandle:
+    width, heads, dim = config.hidden, config.heads, config.head_dim
+    qw, pw = gcd(tokens, 1024), gcd(tokens, 512)
+    shape = (1, tokens, width)
+    state = hidden if prepared else graph.buffer(tir.TensorSpec(shape), name="hidden_workspace")
+    residual = graph.buffer(tir.TensorSpec(shape), name="residual_workspace")
+    if not prepared:
+        copy_windowed_prefix(
+            graph,
+            builder.stage(CopyHidden()),
+            hidden,
+            state,
+            active_tokens,
+            capacity=tokens,
+            window_size=pw,
+            window_shape=(1, pw, width),
+        )
+    qkv_shape = (1, heads, tokens, dim)
+    q_spec, k_spec, v_spec = qkv_workspace_specs(qkv_shape, kv_precision="hmfp8")
+    qkv = (
+        graph.buffer(q_spec, name="query", native=True),
+        graph.buffer(k_spec, name="key", native=True),
+        graph.buffer(v_spec, name="value", native=True),
+    )
+    context = graph.buffer(tir.TensorSpec(qkv_shape), name="context")
+    attention = builder.stage(StaticAttentionStage(tiles=(512, 1024)), native_io=True)
+    joint = mode_selector is not None
+
+    def mod_inputs(window: Any, size: int) -> tuple[tir.TensorHandle, ...]:
+        if mode_selector is None:
+            return modulation
+        selector = graph.view(mode_selector, (1, size, SPLIT_MODE_SLOTS), axis=1, index=window)
+        return (selector, *modulation)
+
+    def emit(source: tir.TensorHandle, target: tir.TensorHandle, indices: Sequence[int], layer: Any) -> None:
+        qkv_cls = JointQKV if joint else WindowQKV
+        post_cls = JointPost if joint else WindowPost
+        project = builder.stage(
+            qkv_cls(
+                config,
+                qw,
+                residual_scale=residual_scale,
+                bits=bits,
+                attention_bits=attention_bits,
+                ffn_bits=ffn_bits,
+            ),
+            prefix=prefix,
+            indices=indices,
+        )
+        post = builder.stage(
+            post_cls(
+                config,
+                pw,
+                residual_scale=residual_scale,
+                bits=bits,
+                attention_bits=attention_bits,
+                ffn_bits=ffn_bits,
+            ),
+            prefix=prefix,
+            indices=indices,
+        )
+        with graph.loop(active_tokens, capacity=tokens // qw, tile=qw) as window:
+            qkv_mods = mod_inputs(window, qw) if joint else modulation[:2]
+            graph.call(
+                project,
+                graph.view(source, (1, qw, width), axis=1, index=window),
+                graph.view(rope_cos, (1, qw, 1, dim), axis=1, index=window),
+                graph.view(rope_sin, (1, qw, 1, dim), axis=1, index=window),
+                *qkv_mods,
+                outputs=tuple(graph.view(buf, (1, heads, qw, dim), axis=2, index=window) for buf in qkv),
+                layer=layer,
+            )
+        graph.call(
+            attention,
+            *qkv,
+            attention_mask,
+            active_tokens,
+            outputs=(graph.view(context, qkv_shape),),
+            layer=layer,
+        )
+        with graph.loop(active_tokens, capacity=tokens // pw, tile=pw) as window:
+            graph.call(
+                post,
+                graph.view(source, (1, pw, width), axis=1, index=window),
+                graph.view(context, (1, heads, pw, dim), axis=2, index=window),
+                *mod_inputs(window, pw),
+                outputs=(graph.view(target, (1, pw, width), axis=1, index=window),),
+                layer=layer,
+            )
+
+    return append_ping_pong_layers(graph, (0, depth), state, residual, emit)
+
+
+def compose_stream(
+    builder: GraphBuilder,
+    graph: tir.GraphBuilder,
+    config: TransformerConfig,
+    *,
+    mode: StreamMode,
+    tokens: int,
+    token_states: tir.TensorHandle,
+    timestep_frequency: tir.TensorHandle,
+    rope_cos: tir.TensorHandle,
+    rope_sin: tir.TensorHandle,
+    attention_mask: tir.TensorHandle,
+    active_tokens: tir.TensorHandle,
+    residual_scale: float,
+    bits: int,
+    attention_bits: int | None,
+    ffn_bits: int | None,
+) -> tuple[tir.TensorHandle, tir.TensorHandle, tir.TensorHandle, tir.TensorHandle, tir.TensorHandle]:
+    """Wire one single-modality early DiT stream and return hidden, shift, scale, gate, and time vector."""
+    mod_key = {"image": "image", "reference": "image_cond", "text": "txt"}[mode]
+    in_dim = (
+        config.hidden
+        if mode == "text"
+        else (config.in_channels_image if mode == "image" else config.in_channels_reference)
+    )
+    vec = graph.call(
+        builder.stage(Flux3StreamTimeEmbedder(config, mode=mode, bits=bits)),
+        timestep_frequency,
+        outputs=1,
+    )
+    modulation = graph.call(
+        builder.stage(Flux3EarlyModulation(config, mode=mode, bits=bits), prefix=f"stream.{mod_key}"),
+        vec,
+        outputs=3,
+    )
+    hidden = graph.buffer(tir.TensorSpec((1, tokens, config.hidden)), name="projected_tokens")
+    window = gcd(tokens, 512)
+    projection = builder.stage(
+        WindowProjection(config, window, mode=mode, bits=bits, residual_scale=residual_scale),
+        prefix=f"stream.{mod_key}",
+    )
+    with graph.loop(1) as layer:
+        with graph.loop(active_tokens, capacity=tokens // window, tile=window) as index:
+            graph.call(
+                projection,
+                graph.view(token_states, (1, window, in_dim), axis=1, index=index),
+                outputs=(graph.view(hidden, (1, window, config.hidden), axis=1, index=index),),
+                layer=layer,
+            )
+    prefix = "txt_mode_blocks" if mode == "text" else f"content_mode_blocks.{mod_key}"
+    hidden_out = _append_trunk(
+        graph,
+        builder,
+        config,
+        hidden=hidden,
+        rope_cos=rope_cos,
+        rope_sin=rope_sin,
+        attention_mask=attention_mask,
+        active_tokens=active_tokens,
+        mode_selector=None,
+        tokens=tokens,
+        prefix=prefix,
+        depth=config.depth,
+        modulation=modulation,
+        residual_scale=residual_scale,
+        bits=bits,
+        attention_bits=attention_bits,
+        ffn_bits=ffn_bits,
+        prepared=True,
+    )
+    shift, scale, gate = graph.call(
+        builder.stage(Flux3StreamTail(config, mode=mode, bits=bits), prefix=f"stream_tail.{mod_key}"),
+        vec,
+        outputs=3,
+    )
+    return hidden_out, shift, scale, gate, vec
+
+
+def compose_joint(
+    builder: GraphBuilder,
+    graph: tir.GraphBuilder,
+    config: TransformerConfig,
+    *,
+    tokens: int,
+    hidden_states: tir.TensorHandle,
+    rope_cos: tir.TensorHandle,
+    rope_sin: tir.TensorHandle,
+    attention_mask: tir.TensorHandle,
+    mode_selector: tir.TensorHandle,
+    shift: tir.TensorHandle,
+    scale: tir.TensorHandle,
+    gate: tir.TensorHandle,
+    active_tokens: tir.TensorHandle,
+    residual_scale: float,
+    bits: int,
+    attention_bits: int | None,
+    ffn_bits: int | None,
+) -> tir.TensorHandle:
+    """Wire the 28-layer shared joint DiT trunk over concatenated modalities."""
+    return _append_trunk(
+        graph,
+        builder,
+        config,
+        hidden=hidden_states,
+        rope_cos=rope_cos,
+        rope_sin=rope_sin,
+        attention_mask=attention_mask,
+        active_tokens=active_tokens,
+        mode_selector=mode_selector,
+        tokens=tokens,
+        prefix="single_blocks",
+        depth=config.depth_single,
+        modulation=(shift, scale, gate),
+        residual_scale=residual_scale,
+        bits=bits,
+        attention_bits=attention_bits,
+        ffn_bits=ffn_bits,
+    )
+
+
+def compose_output(
+    builder: GraphBuilder,
+    graph: tir.GraphBuilder,
+    config: TransformerConfig,
+    *,
+    tokens: int,
+    hidden_states: tir.TensorHandle,
+    time_vector: tir.TensorHandle,
+    active_tokens: tir.TensorHandle,
+    velocity_spec: tir.TensorSpec,
+    residual_scale: float,
+    bits: int,
+) -> tir.TensorHandle:
+    """Wire the windowed final AdaLN modulation and velocity output head."""
+    window = gcd(tokens, 512)
+    head = builder.stage(
+        WindowOutput(config, residual_scale=residual_scale, bits=bits),
+        prefix="final_layer.image",
+    )
+    velocity = graph.buffer(velocity_spec, name="velocity")
+    with graph.loop(1) as layer:
+        with graph.loop(active_tokens, capacity=tokens // window, tile=window) as index:
+            graph.call(
+                head,
+                graph.view(hidden_states, (1, window, config.hidden), axis=1, index=index),
+                time_vector,
+                outputs=(graph.view(velocity, (1, window, config.out_channels), axis=1, index=index),),
+                layer=layer,
+            )
+    return velocity

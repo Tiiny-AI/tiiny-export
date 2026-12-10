@@ -8,7 +8,7 @@ from typing import Any
 
 from tiiny_export.exporters.common.component_spec import ArtifactRegistry
 from tiiny_export.exporters.common.craft.dynamic import (
-    has_dynamic_tokens_port,
+    dynamic_component_keys,
     inspect_kv_cache_precision,
     relpath_or_same,
     required_hmm,
@@ -131,13 +131,12 @@ class MiniMaxH3ImageConfigBuilder:
         vis_weights = _recorded_weight_options(
             artifact_registry, "vision_encoder", "vision_encoder", fallback_weights["vision_encoder"]
         )
-        vision_execution = (
-            "dynamic_prefix_v1"
-            if has_dynamic_tokens_port(
-                artifact_registry, "vision_encoder", "__default__", root, port_name="active_patches"
-            )
-            else "fixed_capacity_v1"
-        )
+        if not dynamic_component_keys(artifact_registry, "vision_encoder", root, port_name="active_patches"):
+            raise RuntimeError("Component 'vision_encoder' must expose dynamic 'active_patches' port")
+        for component in DIT_COMPONENTS:
+            if not dynamic_component_keys(artifact_registry, component, root):
+                raise RuntimeError(f"Component {component!r} must expose dynamic 'active_tokens' port")
+        vision_execution = "dynamic_prefix_v1"
         return dict(
             schema_version=8,
             model_type=MODEL_TYPE,

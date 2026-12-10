@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import tiiny_ir as tir
@@ -23,7 +25,7 @@ from tiiny_craft import (
     stack,
     transpose,
 )
-from tiiny_export.exporters.common.craft.graph import ComponentGraph, GraphBuilder
+from tiiny_export.exporters.common.craft.graph import GraphBuilder
 
 
 @dataclass(frozen=True)
@@ -38,7 +40,7 @@ class TextConfig:
     rope_theta: float = 5_000_000.0
 
     @classmethod
-    def from_dict(cls, config: dict) -> TextConfig:
+    def from_dict(cls, config: dict[str, Any]) -> TextConfig:
         text_cfg = config.get("text_config", config)
         if text_cfg.get("hidden_act", "silu") != "silu" or text_cfg.get("attention_bias", False):
             raise ValueError("Krea 2 text encoder requires Qwen3-VL SiLU/bias-free configuration")
@@ -73,7 +75,9 @@ class TextRopeTable:
     sine: bool
 
     def build(self) -> np.ndarray:
-        inverse = 1.0 / (self.theta ** (torch.arange(0, self.width, 2, dtype=torch.float32, device="cpu") / self.width))
+        inverse = 1.0 / (
+            self.theta ** (torch.arange(0, self.width, 2, dtype=torch.float32, device="cpu") / self.width)
+        )
         angles = torch.outer(torch.arange(self.length, dtype=torch.float32, device="cpu"), inverse)
         angles = torch.cat((angles, angles), dim=-1)
         return (angles.sin() if self.sine else angles.cos()).half().numpy().reshape(1, self.length, 1, self.width)
@@ -103,19 +107,28 @@ class TextAttention(nn.Module):
         self.o_proj = nn.Linear(self.heads * self.width, config.hidden_size, bits=bits, bias=False)
         self.q_norm = nn.RMSNorm(self.width, eps=config.rms_norm_eps)
         self.k_norm = nn.RMSNorm(self.width, eps=config.rms_norm_eps)
+        self.rope = RoPE()
 
     def forward(self, hidden: Tensor) -> Tensor:
-        query = self.q_norm(reshape(self.q_proj(hidden), (1, self.length, self.heads, self.width)))
-        key = self.k_norm(reshape(self.k_proj(hidden), (1, self.length, self.kv_heads, self.width)))
-        value = transpose(reshape(self.v_proj(hidden), (1, self.length, self.kv_heads, self.width)), (0, 2, 1, 3))
+        q_proj = reshape(self.q_proj(hidden), (1, self.length, self.heads, self.width))
+        k_proj = reshape(self.k_proj(hidden), (1, self.length, self.kv_heads, self.width))
+        v_proj = reshape(self.v_proj(hidden), (1, self.length, self.kv_heads, self.width))
+
         cosine = self.cosine.value()
         sine = self.sine.value()
-        query = mul(transpose(RoPE()(query, cosine, sine), (0, 2, 1, 3)), self.width**-0.5)
-        key = transpose(RoPE()(key, cosine, sine), (0, 2, 3, 1))
-        scores = group_matmul(query, key, self.heads // self.kv_heads, precision=HMFP(8, 8))
+        query_rot = self.rope(self.q_norm(q_proj), cosine, sine)
+        key_rot = self.rope(self.k_norm(k_proj), cosine, sine)
+
+        query = mul(transpose(query_rot, (0, 2, 1, 3)), self.width**-0.5)
+        key = transpose(key_rot, (0, 2, 3, 1))
+        value = transpose(v_proj, (0, 2, 1, 3))
+
+        groups = self.heads // self.kv_heads
+        scores = group_matmul(query, key, groups, precision=HMFP(8, 8))
         probabilities = masked_softmax(scores, 0)
-        attended = group_matmul(probabilities, value, self.heads // self.kv_heads, precision=HMFP(8, 8))
-        return self.o_proj(reshape(transpose(attended, (0, 2, 1, 3)), (1, self.length, self.heads * self.width)))
+        attended = group_matmul(probabilities, value, groups, precision=HMFP(8, 8))
+        context = reshape(transpose(attended, (0, 2, 1, 3)), (1, self.length, self.heads * self.width))
+        return self.o_proj(context)
 
 
 class TextMLP(nn.Module):
@@ -125,7 +138,9 @@ class TextMLP(nn.Module):
         self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bits=bits, bias=False)
 
     def forward(self, hidden: Tensor) -> Tensor:
-        return self.down_proj(mul(silu(self.gate_proj(hidden)), self.up_proj(hidden)))
+        gated = silu(self.gate_proj(hidden))
+        up = self.up_proj(hidden)
+        return self.down_proj(mul(gated, up))
 
 
 class TextLayer(nn.Model):
@@ -148,44 +163,36 @@ class TextLayer(nn.Model):
         return add(hidden, self.mlp(self.post_attention_layernorm(hidden)))
 
 
-def _make_stack_block(count: int):
+def _make_stack_block(count: int) -> Callable[..., Any]:
     params = ", ".join(f"h{i}: Tensor" for i in range(count))
     tuple_expr = ", ".join(f"h{i}" for i in range(count))
     source = f"def stack_taps({params}) -> Tensor:\n    return stack(({tuple_expr}), dim=2)\n"
-    ns = {"Tensor": Tensor, "stack": stack}
+    ns: dict[str, Any] = {"Tensor": Tensor, "stack": stack}
     exec(compile(source, "<krea2.stack_taps>", "exec"), ns)
     return tir.block(ns["stack_taps"])
 
 
-def build_text_encoder(
+def compose_text_encoder(
+    builder: GraphBuilder,
+    graph: tir.GraphBuilder,
     config: TextConfig,
     *,
-    context_length: int = 512,
-    select_layers: tuple[int, ...] = (2, 5, 8, 11, 14, 17, 20, 23, 26, 29, 32, 35),
-    bits: int = 8,
+    input_embeds: tir.TensorHandle,
+    context_length: int,
+    select_layers: tuple[int, ...],
+    bits: int,
     attention_bits: int | None = None,
     ffn_bits: int | None = None,
-) -> ComponentGraph:
-    if context_length < 64 or context_length % 64:
-        raise ValueError("context length must be a positive multiple of 64")
-    layers = tuple(int(v) for v in select_layers)
-    if not layers or tuple(sorted(set(layers))) != layers:
-        raise ValueError("select_layers must be strictly increasing 1-based layer indices")
-    if layers[0] < 1 or layers[-1] > config.num_hidden_layers:
-        raise ValueError("select_layers exceed text encoder num_hidden_layers")
-
-    builder = GraphBuilder(bits)
-    hidden_spec = tir.TensorSpec((1, context_length, config.hidden_size))
-    out_spec = tir.TensorSpec((1, context_length, len(layers), config.hidden_size))
+) -> tir.TensorHandle:
+    """Register Qwen3-VL text layer segments and stack selected intermediate taps."""
 
     def _make_layer() -> TextLayer:
         return TextLayer(config, context_length, bits, attention_bits=attention_bits, ffn_bits=ffn_bits)
 
-    graph = tir.GraphBuilder({"input_embeds": hidden_spec})
-    (current,) = graph.inputs
-    taps = []
+    current = input_embeds
+    taps: list[tir.TensorHandle] = []
     start = 0
-    for stop in layers:
+    for stop in select_layers:
         first = builder.stage(_make_layer(), "language_model.layers", indices=(start,))
         current = graph.call(first, current, outputs=1)
         remaining = stop - start - 1
@@ -196,14 +203,5 @@ def build_text_encoder(
         taps.append(current)
         start = stop
 
-    stack_stage = tir.stage(_make_stack_block(len(layers)))
-    stacked = graph.call(stack_stage, *taps, outputs=1)
-    program = graph.build({"text_features": stacked})
-
-    return builder.finish(
-        f"text_encoder_{context_length}",
-        "text_encoder",
-        program,
-        {"input_embeds": hidden_spec},
-        {"text_features": out_spec},
-    )
+    stack_stage = tir.stage(_make_stack_block(len(select_layers)))
+    return graph.call(stack_stage, *taps, outputs=1)

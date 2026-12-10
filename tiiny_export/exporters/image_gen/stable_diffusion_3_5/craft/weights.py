@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from tiiny_craft.weights.registry import BindingRegistry
-from tiiny_export.exporters.common.craft.weights import CraftWeightResolver
+from tiiny_export.exporters.common.craft.weights import CraftWeightResolver, index_safetensors_dir
 
 
 _SUBFOLDERS = {
@@ -17,15 +16,13 @@ _SUBFOLDERS = {
     "vae": "vae",
 }
 
-_INDEX_CANDIDATES = (
-    "model.safetensors.index.json",
-    "diffusion_pytorch_model.safetensors.index.json",
-)
-
-_SINGLE_FILE_CANDIDATES = (
-    "model.safetensors",
-    "diffusion_pytorch_model.safetensors",
-)
+_DEFAULT_FILES = {
+    "clip_l": "model.safetensors",
+    "clip_g": "model.safetensors",
+    "t5": "model.safetensors",
+    "transformer": "diffusion_pytorch_model.safetensors",
+    "vae": "diffusion_pytorch_model.safetensors",
+}
 
 
 class SD35WeightResolver(CraftWeightResolver):
@@ -43,28 +40,28 @@ class SD35WeightResolver(CraftWeightResolver):
         if component not in _SUBFOLDERS:
             raise ValueError(f"unsupported SD3.5 component {component!r}")
         self._subfolder = _SUBFOLDERS[component]
+        self._default_file = _DEFAULT_FILES[component]
+        # Must be set before super().__init__ because CraftWeightResolver.__init__ calls _load_index().
+        self._checkpoint_dirs = (self._subfolder,)
         super().__init__(model_dir, registry, cache_size=cache_size, cache_dir=cache_dir)
 
     def _load_index(self) -> dict[str, str]:
-        root = self.model_dir / self._subfolder
-        for name in _INDEX_CANDIDATES:
-            index_path = root / name
-            if index_path.is_file():
-                weight_map = json.loads(index_path.read_text(encoding="utf-8"))["weight_map"]
-                return {key: f"{self._subfolder}/{filename}" for key, filename in weight_map.items()}
-        for name in _SINGLE_FILE_CANDIDATES:
-            single = root / name
-            if single.is_file():
-                return {"__default__": f"{self._subfolder}/{name}"}
-        candidates = sorted(
-            f.name for f in root.glob("*.safetensors") if ".fp16" not in f.name
-        ) or sorted(f.name for f in root.glob("*.safetensors"))
-        if len(candidates) == 1:
-            return {"__default__": f"{self._subfolder}/{candidates[0]}"}
-        return {}
+        result: dict[str, str] = {}
+        for subdir in self._checkpoint_dirs:
+            index = index_safetensors_dir(self.model_dir, subdir, self._default_file)
+            if index:
+                result.update(index)
+                continue
+            root = self.model_dir / subdir
+            candidates = sorted(
+                f.name for f in root.glob("*.safetensors") if ".fp16" not in f.name
+            ) or sorted(f.name for f in root.glob("*.safetensors"))
+            if len(candidates) == 1:
+                result["__default__"] = f"{subdir}/{candidates[0]}"
+        return result
 
     def _checkpoint_location(self, name: str) -> tuple[Path, str]:
         relative = self._index.get(name) or self._index.get("__default__")
         if relative is not None:
             return self.model_dir / relative, name
-        return self.model_dir / self._subfolder / "model.safetensors", name
+        return self.model_dir / self._subfolder / self._default_file, name

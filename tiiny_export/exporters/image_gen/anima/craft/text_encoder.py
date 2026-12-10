@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import tiiny_ir as tir
@@ -27,7 +28,7 @@ from tiiny_craft import (
     softmax,
     transpose,
 )
-from tiiny_export.exporters.common.craft.graph import ComponentGraph, GraphBuilder
+from tiiny_export.exporters.common.craft.graph import GraphBuilder
 
 
 @dataclass(frozen=True)
@@ -43,7 +44,7 @@ class TextConfig:
     vocab_size: int = 151936
 
     @classmethod
-    def from_dict(cls, config: dict) -> TextConfig:
+    def from_dict(cls, config: dict[str, Any]) -> TextConfig:
         if config.get("hidden_act", "silu") != "silu" or config.get("attention_bias", False):
             raise ValueError("only the Anima Qwen3 SiLU/bias-free encoder is supported")
         return cls(**{name: config[name] for name in cls.__dataclass_fields__ if name in config})
@@ -76,7 +77,7 @@ class AdapterConfig:
     rms_norm_eps: float = 1e-6
 
     @classmethod
-    def from_dict(cls, config: dict) -> AdapterConfig:
+    def from_dict(cls, config: dict[str, Any]) -> AdapterConfig:
         return cls(**{name: config[name] for name in cls.__dataclass_fields__ if name in config})
 
     @property
@@ -106,7 +107,7 @@ class RopeTable:
 
 class QwenRopeSlice(nn.Model):
     def __init__(self, config: TextConfig, *, max_length: int, input_length: int) -> None:
-        self.input_length = input_length
+        self.slicer = DynamicSlice(valid_length=input_length, axes=1, steps=1)
         self.cosine = DerivedConstant(
             "text.rope.cos",
             (1, max_length, 1, config.head_dim),
@@ -121,8 +122,9 @@ class QwenRopeSlice(nn.Model):
         )
 
     def forward(self, past_seq_length: Tensor) -> tuple[Tensor, Tensor]:
-        slicer = DynamicSlice(valid_length=self.input_length, axes=1, steps=1)
-        return slicer(self.cosine.value(), past_seq_length), slicer(self.sine.value(), past_seq_length)
+        cos = self.slicer(self.cosine.value(), past_seq_length)
+        sin = self.slicer(self.sine.value(), past_seq_length)
+        return cos, sin
 
 
 class QwenAttention(nn.Module):
@@ -137,19 +139,23 @@ class QwenAttention(nn.Module):
         self.o_proj = nn.Linear(self.heads * self.width, config.hidden_size, bits=bits, bias=False)
         self.q_norm = nn.RMSNorm(self.width, eps=config.rms_norm_eps)
         self.k_norm = nn.RMSNorm(self.width, eps=config.rms_norm_eps)
+        self.rope = RoPE()
 
     def forward(
         self, hidden: Tensor, cosine: Tensor, sine: Tensor, past_seq_length: Tensor
     ) -> Tensor:
-        query = self.q_norm(reshape(self.q_proj(hidden), (1, self.length, self.heads, self.width)))
-        key = self.k_norm(reshape(self.k_proj(hidden), (1, self.length, self.kv_heads, self.width)))
-        value = transpose(reshape(self.v_proj(hidden), (1, self.length, self.kv_heads, self.width)), (0, 2, 1, 3))
-        query = mul(transpose(RoPE()(query, cosine, sine), (0, 2, 1, 3)), self.width**-0.5)
-        key = transpose(RoPE()(key, cosine, sine), (0, 2, 3, 1))
+        q_shape = (1, self.length, self.heads, self.width)
+        kv_shape = (1, self.length, self.kv_heads, self.width)
+        query_normed = self.q_norm(reshape(self.q_proj(hidden), q_shape))
+        key_normed = self.k_norm(reshape(self.k_proj(hidden), kv_shape))
+        value = transpose(reshape(self.v_proj(hidden), kv_shape), (0, 2, 1, 3))
+        query = mul(transpose(self.rope(query_normed, cosine, sine), (0, 2, 1, 3)), self.width**-0.5)
+        key = transpose(self.rope(key_normed, cosine, sine), (0, 2, 3, 1))
         scores = group_matmul(query, key, self.heads // self.kv_heads, precision=HMFP(8, 8))
         probs = masked_softmax(scores, past_seq_length)
         attended = group_matmul(probs, value, self.heads // self.kv_heads, precision=HMFP(8, 8))
-        return self.o_proj(reshape(transpose(attended, (0, 2, 1, 3)), (1, self.length, self.heads * self.width)))
+        context = reshape(transpose(attended, (0, 2, 1, 3)), (1, self.length, self.heads * self.width))
+        return self.o_proj(context)
 
 
 class QwenMLP(nn.Module):
@@ -159,7 +165,8 @@ class QwenMLP(nn.Module):
         self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bits=bits, bias=False)
 
     def forward(self, hidden: Tensor) -> Tensor:
-        return self.down_proj(mul(silu(self.gate_proj(hidden)), self.up_proj(hidden)))
+        gated = mul(silu(self.gate_proj(hidden)), self.up_proj(hidden))
+        return self.down_proj(gated)
 
 
 class QwenLayer(nn.Model):
@@ -180,8 +187,10 @@ class QwenLayer(nn.Model):
     def forward(
         self, hidden: Tensor, cosine: Tensor, sine: Tensor, past_seq_length: Tensor
     ) -> Tensor:
-        hidden = add(hidden, self.self_attn(self.input_layernorm(hidden), cosine, sine, past_seq_length))
-        return add(hidden, self.mlp(self.post_attention_layernorm(hidden)))
+        attended = self.self_attn(self.input_layernorm(hidden), cosine, sine, past_seq_length)
+        hidden = add(hidden, attended)
+        mlp_out = self.mlp(self.post_attention_layernorm(hidden))
+        return add(hidden, mlp_out)
 
 
 class QwenOutputNorm(nn.Model):
@@ -213,6 +222,7 @@ class AdapterAttention(nn.Module):
         self.o_proj = nn.Linear(dim, dim, bits=bits, bias=False)
         self.q_norm = nn.RMSNorm(self.head_dim, eps=eps)
         self.k_norm = nn.RMSNorm(self.head_dim, eps=eps)
+        self.rope = RoPE()
 
     def forward(
         self,
@@ -223,20 +233,26 @@ class AdapterAttention(nn.Module):
         k_cos: Tensor,
         k_sin: Tensor,
     ) -> Tensor:
-        query = self.q_norm(reshape(self.q_proj(hidden), (1, self.q_len, self.heads, self.head_dim)))
-        key = self.k_norm(reshape(self.k_proj(context), (1, self.kv_len, self.heads, self.head_dim)))
-        value = transpose(reshape(self.v_proj(context), (1, self.kv_len, self.heads, self.head_dim)), (0, 2, 1, 3))
-        query = mul(transpose(RoPE()(query, q_cos, q_sin), (0, 2, 1, 3)), self.head_dim**-0.5)
-        key = transpose(RoPE()(key, k_cos, k_sin), (0, 2, 3, 1))
+        q_shape = (1, self.q_len, self.heads, self.head_dim)
+        kv_shape = (1, self.kv_len, self.heads, self.head_dim)
+        query_normed = self.q_norm(reshape(self.q_proj(hidden), q_shape))
+        key_normed = self.k_norm(reshape(self.k_proj(context), kv_shape))
+        value = transpose(reshape(self.v_proj(context), kv_shape), (0, 2, 1, 3))
+        query = mul(transpose(self.rope(query_normed, q_cos, q_sin), (0, 2, 1, 3)), self.head_dim**-0.5)
+        key = transpose(self.rope(key_normed, k_cos, k_sin), (0, 2, 3, 1))
         probs = softmax(matmul(query, key, precision=HMFP(8, 8)), dim=-1)
         attended = matmul(probs, value, precision=HMFP(8, 8))
-        return self.o_proj(reshape(transpose(attended, (0, 2, 1, 3)), (1, self.q_len, self.heads * self.head_dim)))
+        out = reshape(transpose(attended, (0, 2, 1, 3)), (1, self.q_len, self.heads * self.head_dim))
+        return self.o_proj(out)
 
 
 class AdapterMLP(nn.Module):
     def __init__(self, dim: int, bits: int) -> None:
         self.fc1 = nn.Linear(dim, dim * 4, bits=bits, bias=True)
         self.fc2 = nn.Linear(dim * 4, dim, bits=bits, bias=True)
+        self._configure_bindings()
+
+    def _configure_bindings(self) -> None:
         self.set_checkpoint_bindings(
             {
                 "fc1.weight": CheckpointBinding("0.weight"),
@@ -314,8 +330,10 @@ class AdapterBlock(nn.Model):
         t_cos, t_sin = self.target_cos.value(), self.target_sin.value()
         s_cos, s_sin = self.source_cos.value(), self.source_sin.value()
         normed_sa = self.norm_self_attn(hidden)
-        hidden = add(hidden, self.self_attn(normed_sa, normed_sa, t_cos, t_sin, t_cos, t_sin))
-        hidden = add(hidden, self.cross_attn(self.norm_cross_attn(hidden), context, t_cos, t_sin, s_cos, s_sin))
+        self_out = self.self_attn(normed_sa, normed_sa, t_cos, t_sin, t_cos, t_sin)
+        hidden = add(hidden, self_out)
+        cross_out = self.cross_attn(self.norm_cross_attn(hidden), context, t_cos, t_sin, s_cos, s_sin)
+        hidden = add(hidden, cross_out)
         return add(hidden, self.mlp(self.norm_mlp(hidden)))
 
 
@@ -328,21 +346,24 @@ class AdapterOutput(nn.Model):
         return mul(self.norm(self.out_proj(hidden)), weights)
 
 
-def build_text_encoder(
+def compose_text_encoder(
+    builder: GraphBuilder,
+    graph: tir.GraphBuilder,
     text_config: TextConfig,
     adapter_config: AdapterConfig,
     *,
-    context_length: int = 512,
-    input_sequence_length: int = 512,
-    bits: int = 8,
+    inputs_embeds: tir.TensorHandle,
+    past_seq_length: tir.TensorHandle,
+    t5xxl_embeds: tir.TensorHandle,
+    t5xxl_weights: tir.TensorHandle,
+    context_length: int,
+    input_sequence_length: int,
+    bits: int,
     attention_bits: int | None = None,
     ffn_bits: int | None = None,
-) -> ComponentGraph:
-    if min(context_length, input_sequence_length) < 64 or context_length % 64 or input_sequence_length % 64:
-        raise ValueError("context_length and input_sequence_length must be positive multiples of 64")
+) -> tir.TensorHandle:
+    """Register Qwen3 text tower and cross-attention adapter stages and wire dataflow."""
     max_length = max(context_length, input_sequence_length)
-
-    builder = GraphBuilder(bits)
     rope_stage = builder.stage(QwenRopeSlice(text_config, max_length=max_length, input_length=input_sequence_length))
     qwen_layers = builder.stage(
         QwenLayer(text_config, input_sequence_length, bits, attention_bits=attention_bits, ffn_bits=ffn_bits),
@@ -364,15 +385,6 @@ def build_text_encoder(
     )
     adapter_out = builder.stage(AdapterOutput(adapter_config, bits), "llm_adapter")
 
-    inputs = {
-        "inputs_embeds": tir.TensorSpec((1, input_sequence_length, text_config.hidden_size)),
-        "past_seq_length": tir.TensorSpec((1,), "int32"),
-        "current_input_length": tir.TensorSpec((1,), "int32"),
-        "t5xxl_embeds": tir.TensorSpec((1, context_length, adapter_config.adapter_dim)),
-        "t5xxl_weights": tir.TensorSpec((1, context_length, 1)),
-    }
-    graph = tir.GraphBuilder(inputs)
-    inputs_embeds, past_seq_length, _current_input_length, t5xxl_embeds, t5xxl_weights = graph.inputs
     q_cos, q_sin = graph.call(rope_stage, past_seq_length, outputs=2)
     qwen_hidden = inputs_embeds
     with graph.loop(text_config.num_hidden_layers):
@@ -382,13 +394,4 @@ def build_text_encoder(
     adapted = t5xxl_embeds
     with graph.loop(adapter_config.adapter_layers):
         adapted = graph.call(adapter_blocks, adapted, qwen_hidden, outputs=(adapted,))
-    encoder_hidden_states = graph.call(adapter_out, adapted, t5xxl_weights, outputs=1)
-    program = graph.build({"encoder_hidden_states": encoder_hidden_states})
-
-    return builder.finish(
-        f"text_encoder_{context_length}_{input_sequence_length}",
-        "text_encoder",
-        program,
-        inputs,
-        {"encoder_hidden_states": tir.TensorSpec((1, context_length, adapter_config.adapter_dim))},
-    )
+    return graph.call(adapter_out, adapted, t5xxl_weights, outputs=1)

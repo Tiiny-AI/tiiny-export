@@ -115,10 +115,6 @@ class MiniMaxH3ImageConfig:
         return str(Path(self.model_dir) / "processor")
 
     @property
-    def transformer_dir(self) -> str:
-        return str(Path(self.model_dir) / "transformer")
-
-    @property
     def vae_dir(self) -> str:
         return str(Path(self.model_dir) / "vae")
 
