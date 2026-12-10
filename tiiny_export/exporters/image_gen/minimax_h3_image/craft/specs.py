@@ -5,7 +5,14 @@ from __future__ import annotations
 from tiiny_export.exporters.common.component_spec import BucketSpec, ComponentSpec, CraftBuildGroup
 from tiiny_export.exporters.common.craft.dynamic import make_craft_bundle_exporter
 
-from ..specs import DIT_COMPONENTS, NATIVE_CAPACITY, TEXT_COMPONENTS, MiniMaxH3ImageConfig, quantization_options
+from ..specs import (
+    DIT_COMPONENTS,
+    NATIVE_CAPACITY,
+    TEXT_COMPONENTS,
+    MiniMaxH3ImageConfig,
+    quantization_options,
+    resolve_component_subdir,
+)
 
 
 ALL_CRAFT_COMPONENTS = (
@@ -43,8 +50,9 @@ def build_component_specs(cfg: MiniMaxH3ImageConfig) -> list[ComponentSpec]:
 def build_groups(
     cfg: MiniMaxH3ImageConfig, *, int8: bool = False, quant_groups: dict | None = None
 ) -> list[CraftBuildGroup]:
-    del cfg
     weights = quantization_options(int8=int8, quant_groups=quant_groups)
+    tr_cfg = f"{resolve_component_subdir(cfg.model_dir, 'transformer')}/config.json"
+    vae_cfg = f"{resolve_component_subdir(cfg.model_dir, 'vae')}/config.json"
     return [
         CraftBuildGroup(
             name="vision_encoder",
@@ -65,7 +73,7 @@ def build_groups(
                     "components": (comp,),
                     "weight_options": {"text_encoder": weights["text_encoder"]},
                 },
-                checkpoint_configs=("text_encoder/config.json", "transformer/config.json"),
+                checkpoint_configs=("text_encoder/config.json", tr_cfg),
             )
             for comp in TEXT_COMPONENTS
         ),
@@ -77,7 +85,7 @@ def build_groups(
                 "components": ("image_projection",),
                 "weight_options": {"image_projection": weights["image_projection"]},
             },
-            checkpoint_configs=("transformer/config.json",),
+            checkpoint_configs=(tr_cfg,),
         ),
         *(
             CraftBuildGroup(
@@ -88,7 +96,7 @@ def build_groups(
                     "components": (comp,),
                     "weight_options": {"denoiser": weights["denoiser"]},
                 },
-                checkpoint_configs=("transformer/config.json",),
+                checkpoint_configs=(tr_cfg,),
             )
             for comp in DIT_COMPONENTS
         ),
@@ -100,7 +108,7 @@ def build_groups(
                 "components": ("vae_encode",),
                 "weight_options": {"vae_encode": weights["vae_encode"]},
             },
-            checkpoint_configs=("vae/config.json",),
+            checkpoint_configs=(vae_cfg,),
         ),
         CraftBuildGroup(
             name="vae_decode",
@@ -110,7 +118,7 @@ def build_groups(
                 "components": ("vae_decode",),
                 "weight_options": {"vae_decode": weights["vae_decode"]},
             },
-            checkpoint_configs=("vae/config.json",),
+            checkpoint_configs=(vae_cfg,),
         ),
     ]
 

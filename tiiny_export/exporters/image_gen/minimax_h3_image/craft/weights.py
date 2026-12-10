@@ -7,6 +7,8 @@ from pathlib import Path
 from tiiny_craft.weights.registry import BindingRegistry
 from tiiny_export.exporters.common.craft.weights import CraftWeightResolver, index_safetensors_dir
 
+from ..specs import resolve_component_subdir
+
 
 _VALID_CHECKPOINT_DIRS = frozenset({"text_encoder", "transformer", "vae"})
 
@@ -27,6 +29,8 @@ class MiniMaxH3ImageWeightResolver(CraftWeightResolver):
             raise ValueError(f"unknown MiniMax H3 Image checkpoint_dirs: {checkpoint_dirs!r}")
         # Must be set before super().__init__ because CraftWeightResolver.__init__ calls _load_index().
         self._checkpoint_dirs = checkpoint_dirs
+        self._transformer_dir = resolve_component_subdir(model_dir, "transformer")
+        self._vae_dir = resolve_component_subdir(model_dir, "vae")
         super().__init__(Path(model_dir), registry, cache_size=cache_size, cache_dir=cache_dir)
 
     def _load_index(self) -> dict[str, str]:
@@ -34,7 +38,9 @@ class MiniMaxH3ImageWeightResolver(CraftWeightResolver):
         if "text_encoder" in self._checkpoint_dirs:
             index.update(index_safetensors_dir(self.model_dir, "text_encoder", "model.safetensors"))
         if "transformer" in self._checkpoint_dirs:
-            tr_index = index_safetensors_dir(self.model_dir, "transformer", "diffusion_pytorch_model.safetensors")
+            tr_index = index_safetensors_dir(
+                self.model_dir, self._transformer_dir, "diffusion_pytorch_model.safetensors"
+            )
             if "text_encoder" in self._checkpoint_dirs:
                 # Merged text conditioner reads context_embedder + token_refiner from transformer/.
                 for key, shard in tr_index.items():
@@ -43,7 +49,7 @@ class MiniMaxH3ImageWeightResolver(CraftWeightResolver):
             else:
                 index.update(tr_index)
         if "vae" in self._checkpoint_dirs:
-            index.update(index_safetensors_dir(self.model_dir, "vae", "diffusion_pytorch_model.safetensors"))
+            index.update(index_safetensors_dir(self.model_dir, self._vae_dir, "diffusion_pytorch_model.safetensors"))
         return index
 
     def _checkpoint_location(self, name: str) -> tuple[Path, str]:
@@ -55,8 +61,8 @@ class MiniMaxH3ImageWeightResolver(CraftWeightResolver):
         ):
             return self.model_dir / "text_encoder" / "model.safetensors", name
         if "transformer" in self._checkpoint_dirs:
-            return self.model_dir / "transformer" / "diffusion_pytorch_model.safetensors", name
-        return self.model_dir / "vae" / "diffusion_pytorch_model.safetensors", name
+            return self.model_dir / self._transformer_dir / "diffusion_pytorch_model.safetensors", name
+        return self.model_dir / self._vae_dir / "diffusion_pytorch_model.safetensors", name
 
     @classmethod
     def from_component(

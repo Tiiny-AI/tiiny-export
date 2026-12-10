@@ -116,7 +116,16 @@ class MiniMaxH3ImageConfig:
 
     @property
     def vae_dir(self) -> str:
-        return str(Path(self.model_dir) / "vae")
+        return str(Path(self.model_dir) / resolve_component_subdir(self.model_dir, "vae"))
+
+
+def resolve_component_subdir(model_dir: str | Path, name: str) -> str:
+    """Prefer ``<name>_diffusers`` for ``transformer`` / ``vae`` when present under ``model_dir``."""
+    if name in ("transformer", "vae"):
+        diffusers_name = f"{name}_diffusers"
+        if (Path(model_dir) / diffusers_name / "config.json").is_file():
+            return diffusers_name
+    return name
 
 
 MODELS = {MODEL_TYPE: MiniMaxH3ImageConfig()}

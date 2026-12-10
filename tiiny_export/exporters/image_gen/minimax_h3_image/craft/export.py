@@ -28,6 +28,7 @@ from ..specs import (
     TEXT_COMPONENTS,
     dit_layer_ranges,
     quantization_options,
+    resolve_component_subdir,
     text_layer_ranges,
 )
 from .dit import DiTConfig
@@ -119,15 +120,18 @@ class MiniMaxH3ImageCraftPipeline(CraftExportPipeline):
 
     def _load_text_config(self) -> TextConfig:
         te_raw = self._load_json("text_encoder/config.json")
-        tr_raw = self._load_json("transformer/config.json")
+        tr_dir = resolve_component_subdir(self.model_dir, "transformer")
+        tr_raw = self._load_json(f"{tr_dir}/config.json")
         return TextConfig.from_dicts(te_raw, tr_raw) if (te_raw or tr_raw) else TextConfig()
 
     def _load_dit_config(self) -> DiTConfig:
-        raw = self._load_json("transformer/config.json")
+        tr_dir = resolve_component_subdir(self.model_dir, "transformer")
+        raw = self._load_json(f"{tr_dir}/config.json")
         return DiTConfig.from_dict(raw) if raw else DiTConfig()
 
     def _load_vae_config(self) -> VAEConfig:
-        raw = self._load_json("vae/config.json")
+        vae_dir = resolve_component_subdir(self.model_dir, "vae")
+        raw = self._load_json(f"{vae_dir}/config.json")
         return VAEConfig.from_dict(raw) if raw else VAEConfig()
 
     def _wrap_built_graph(
