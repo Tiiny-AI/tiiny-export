@@ -16,15 +16,12 @@ from tiiny_craft import (
     Tensor,
     TensorTransform,
     add,
-    full,
     gelu,
-    greater,
     mul,
     nn,
     reduce_sum,
     reshape,
     transpose,
-    where,
 )
 from tiiny_export.exporters.common.craft.artifacts import LookupAsset
 from tiiny_export.exporters.common.craft.attention import (
@@ -149,14 +146,12 @@ class QwenVisionEntry(nn.Model):
         )
 
     def forward(self, pixels: Tensor, indices: Tensor, weights: Tensor, valid: Tensor) -> Tensor:
-        keep = reshape(greater(valid, 0.0), (self.patches, 1))
-        zero = full((1, 1), 0.0, dtype="float16")
-        pixels = where(keep, pixels, zero)
+        keep = reshape(valid, (self.patches, 1))
         positions = reduce_sum(
             mul(self.pos_embed(reshape(indices, (self.patches, 4))), reshape(weights, (self.patches, 4, 1))),
             dim=1,
         )
-        return where(keep, add(self.patch_embed(pixels), positions), zero)
+        return mul(add(self.patch_embed(pixels), positions), keep)
 
 
 class QwenVisionQKV(nn.Module):
@@ -225,10 +220,10 @@ class QwenVisionProjection(nn.Model):
         self.attn = QwenVisionQKV(config, window, bits)
 
     def forward(self, hidden: Tensor, cosine: Tensor, sine: Tensor, valid: Tensor) -> tuple[Tensor, Tensor, Tensor]:
-        keep_4d = reshape(greater(valid, 0.0), (1, 1, self.window, 1))
         q, k, v = self.attn(self.norm1(hidden), transpose(cosine, (0, 2, 1, 3)), transpose(sine, (0, 2, 1, 3)))
-        zero_4d = full((1, 1, 1, 1), 0.0, dtype="float16")
-        k, v = pack_kv_if_hmfp8(where(keep_4d, k, zero_4d), where(keep_4d, v, zero_4d), kv_precision=self.kv_precision)
+        if self.kv_precision == "hmfp8":
+            v = mul(v, reshape(valid, (1, 1, self.window, 1)))
+        k, v = pack_kv_if_hmfp8(k, v, kv_precision=self.kv_precision)
         return mul(q, self.scale), k, v
 
 
@@ -288,14 +283,11 @@ class QwenVisionPostAttention(nn.Model):
             bindings["linear_fc2.bias"] = CheckpointBinding("mlp.linear_fc2.bias")
         self.set_checkpoint_bindings(bindings)
 
-    def forward(self, hidden: Tensor, context: Tensor, valid: Tensor) -> Tensor:
-        keep = reshape(greater(valid, 0.0), (self.window, 1))
-        zero = full((1, 1), 0.0, dtype="float16")
-        context = where(reshape(keep, (1, 1, self.window, 1)), context, full((1, 1, 1, 1), 0.0, dtype="float16"))
+    def forward(self, hidden: Tensor, context: Tensor) -> Tensor:
         attn_out = self.proj(reshape(transpose(context, (0, 2, 1, 3)), (self.window, self.inner)))
         hidden = add(hidden, attn_out)
         mlp_out = self.linear_fc2(gelu(self.linear_fc1(self.norm2(hidden)), approximate=self.approximate))
-        return where(keep, add(hidden, mlp_out), zero)
+        return add(hidden, mlp_out)
 
 
 class QwenVisionMerger(nn.Model):
@@ -434,7 +426,6 @@ def build_qwen_dynamic_vision_encoder(
                 post,
                 graph.view(source, (window, width), axis=0, index=index),
                 graph.view(context, (1, heads, window, dim), axis=2, index=index),
-                graph.view(graph.input("valid_patch_mask"), (window,), axis=0, index=index),
                 outputs=(graph.view(target, (window, width), axis=0, index=index),),
                 layer=layer,
             )

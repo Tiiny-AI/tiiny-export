@@ -15,15 +15,11 @@ from tiiny_craft import (
     Tensor,
     TensorTransform,
     add,
-    arange,
-    full,
-    less,
     mul,
     nn,
     reshape,
     silu,
     transpose,
-    where,
 )
 from tiiny_export.exporters.common.craft.attention import StaticAttentionStage, pack_kv_if_hmfp8, qkv_workspace_specs
 from tiiny_export.exporters.common.craft.graph import GraphBuilder, KeepToAttentionMask
@@ -239,7 +235,6 @@ class ChunkedTextAttention(H3TextQKV):
         hidden: Tensor,
         cosine: Tensor,
         sine: Tensor,
-        mask: Tensor,
         key_cache: Tensor,
         value_cache: Tensor,
         past: Tensor,
@@ -251,12 +246,6 @@ class ChunkedTextAttention(H3TextQKV):
         k = self.cache(k, key_cache, valid_length=past, current_length=current)
         v = self.cache(v, value_cache, valid_length=past, current_length=current)
         context = self.attention(q, k, v, past_seq_length=past, current_input_length=current)
-        # Mask undefined attention tail before output-projection activation packing.
-        context = where(
-            reshape(mask, (1, 1, self.length, 1)),
-            context,
-            full((1, 1, 1, 1), 0.0, dtype="float16"),
-        )
         merged = reshape(transpose(context, (0, 2, 1, 3)), (1, self.length, self.heads * self.width))
         return self.o_proj(merged)
 
@@ -279,14 +268,11 @@ class ChunkedTextLayer(nn.Model):
         past: Tensor,
         current: Tensor,
     ) -> Tensor:
-        keep = reshape(less(arange(self.window, dtype="int32"), current), (1, self.window, 1))
-        one = full((1, 1, 1), 1.0, dtype="float16")
-        hidden = where(keep, hidden, one)
-        normed = self.input_layernorm(hidden)
-        attended = self.self_attn(normed, cosine, sine, keep, key_cache, value_cache, past, current)
+        attended = self.self_attn(
+            self.input_layernorm(hidden), cosine, sine, key_cache, value_cache, past, current
+        )
         hidden = add(hidden, attended)
-        hidden = add(hidden, self.mlp(self.post_attention_layernorm(hidden)))
-        return where(keep, hidden, one)
+        return add(hidden, self.mlp(self.post_attention_layernorm(hidden)))
 
 
 class ChunkedTextDeepstack(ChunkedTextLayer):
@@ -301,10 +287,7 @@ class ChunkedTextDeepstack(ChunkedTextLayer):
         current: Tensor,
         deepstack: Tensor,
     ) -> Tensor:
-        hidden = super().forward(hidden, cosine, sine, key_cache, value_cache, past, current)
-        keep = reshape(less(arange(self.window, dtype="int32"), current), (1, self.window, 1))
-        deepstack = where(keep, deepstack, full((1, 1, 1), 0.0, dtype="float16"))
-        return add(hidden, deepstack)
+        return add(super().forward(hidden, cosine, sine, key_cache, value_cache, past, current), deepstack)
 
 
 class RefinerProjection(nn.Model):

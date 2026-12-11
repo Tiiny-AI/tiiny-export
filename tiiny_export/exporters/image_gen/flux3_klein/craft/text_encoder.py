@@ -18,17 +18,13 @@ from tiiny_craft import (
     Tensor,
     TensorTransform,
     add,
-    arange,
-    full,
     group_matmul,
-    less,
     mul,
     nn,
     reshape,
     silu,
     softmax,
     transpose,
-    where,
 )
 from tiiny_export.exporters.common.craft.graph import GraphBuilder
 from tiiny_export.exporters.common.craft.schedule import (
@@ -212,8 +208,6 @@ class ChunkedAttention(Flux3TextAttention):
         k = self.cache(k, key_cache, valid_length=past, current_length=current)
         v = self.cache(v, value_cache, valid_length=past, current_length=current)
         context = self.flash(q, k, v, past_seq_length=past, current_input_length=current, mask=mask)
-        keep = reshape(less(arange(self.length, dtype="int32"), current), (1, 1, self.length, 1))
-        context = where(keep, context, full((1, 1, 1, 1), 0.0, dtype="float16"))
         merged = reshape(transpose(context, (0, 2, 1, 3)), (1, self.length, self.heads * self.width))
         return self.o_proj(merged)
 
@@ -242,15 +236,11 @@ class ChunkedLayer(Flux3TextLayer):
         past: Tensor,
         current: Tensor,
     ) -> Tensor:
-        keep = reshape(less(arange(self.self_attn.length, dtype="int32"), current), (1, self.self_attn.length, 1))
-        one = full((1, 1, 1), 1.0, dtype="float16")
-        hidden = where(keep, hidden, one)
         attended = self.self_attn(
             self.input_layernorm(hidden), cosine, sine, mask, key_cache, value_cache, past, current
         )
         hidden = add(hidden, attended)
-        result = add(hidden, self.mlp(self.post_attention_layernorm(hidden)))
-        return where(keep, result, one)
+        return add(hidden, self.mlp(self.post_attention_layernorm(hidden)))
 
 
 def compose_text_encoder(

@@ -19,15 +19,12 @@ from tiiny_craft import (
     add,
     full,
     gelu,
-    greater,
     matmul,
     mul,
     nn,
-    reduce_sum,
     reshape,
     softmax,
     transpose,
-    where,
 )
 from tiiny_export.exporters.common.craft.artifacts import LookupAsset
 from tiiny_export.exporters.common.craft.attention import (
@@ -157,11 +154,8 @@ class SiglipVisionEntry(nn.Model):
         )
 
     def forward(self, pixel_values: Tensor, position_ids: Tensor, valid: Tensor) -> Tensor:
-        keep = reshape(greater(valid, 0.0), (self.patches, 1))
-        zero = full((1, 1), 0.0, dtype="float16")
-        pixels = where(keep, pixel_values, zero)
-        emb = add(self.patch_embedding(pixels), self.position_embedding(position_ids))
-        return where(keep, emb, zero)
+        emb = add(self.patch_embedding(pixel_values), self.position_embedding(position_ids))
+        return mul(emb, reshape(valid, (self.patches, 1)))
 
 
 class SiglipProjection(nn.Model):
@@ -220,13 +214,13 @@ class SiglipProjection(nn.Model):
             )
 
     def forward(self, hidden: Tensor, valid: Tensor) -> tuple[Tensor, Tensor, Tensor]:
-        keep_4d = reshape(greater(valid, 0.0), (1, 1, self.window, 1))
         normed = self.layer_norm1(hidden)
         q = transpose(reshape(self.q_proj(normed), (1, self.window, self.heads, self.head_dim)), (0, 2, 1, 3))
         k = transpose(reshape(self.k_proj(normed), (1, self.window, self.heads, self.head_dim)), (0, 2, 1, 3))
         v = transpose(reshape(self.v_proj(normed), (1, self.window, self.heads, self.head_dim)), (0, 2, 1, 3))
-        zero_4d = full((1, 1, 1, 1), 0.0, dtype="float16")
-        k, v = pack_kv_if_hmfp8(where(keep_4d, k, zero_4d), where(keep_4d, v, zero_4d), kv_precision=self.kv_precision)
+        if self.kv_precision == "hmfp8":
+            v = mul(v, reshape(valid, (1, 1, self.window, 1)))
+        k, v = pack_kv_if_hmfp8(k, v, kv_precision=self.kv_precision)
         return mul(q, self.scale), k, v
 
 
@@ -280,14 +274,11 @@ class SiglipPostAttention(nn.Model):
         bindings["fc2.bias"] = CheckpointBinding("mlp.fc2.bias")
         self.set_checkpoint_bindings(bindings)
 
-    def forward(self, hidden: Tensor, context: Tensor, valid: Tensor) -> Tensor:
-        keep = reshape(greater(valid, 0.0), (self.window, 1))
-        zero = full((1, 1), 0.0, dtype="float16")
-        context = where(reshape(keep, (1, 1, self.window, 1)), context, full((1, 1, 1, 1), 0.0, dtype="float16"))
+    def forward(self, hidden: Tensor, context: Tensor) -> Tensor:
         attn_out = self.out_proj(reshape(transpose(context, (0, 2, 1, 3)), (self.window, self.aligned_attn)))
         hidden = add(hidden, attn_out)
         mlp_out = self.fc2(gelu(self.fc1(self.layer_norm2(hidden)), approximate=self.approximate))
-        return where(keep, add(hidden, mlp_out), zero)
+        return add(hidden, mlp_out)
 
 
 class SiglipMerger4xHead(nn.Model):
@@ -314,11 +305,9 @@ class SiglipMerger4xHead(nn.Model):
             }
         )
 
-    def forward(self, hidden: Tensor, valid: Tensor) -> Tensor:
-        keep = greater(reduce_sum(reshape(valid, (self.merged_tokens, 4)), dim=1, keepdim=True), 0.0)
+    def forward(self, hidden: Tensor) -> Tensor:
         normed = reshape(self.post_layernorm(hidden), (self.merged_tokens, self.merged_dim))
-        out = self.linear_2(gelu(self.linear_1(self.pre_norm(normed)), approximate=False))
-        return where(keep, out, full((1, 1), 0.0, dtype="float16"))
+        return self.linear_2(gelu(self.linear_1(self.pre_norm(normed)), approximate=False))
 
 
 class SiglipResamplerKVPrep(nn.Model):
@@ -341,11 +330,8 @@ class SiglipResamplerKVPrep(nn.Model):
             }
         )
 
-    def forward(self, hidden: Tensor, valid: Tensor) -> Tensor:
-        keep = reshape(greater(valid, 0.0), (self.window, 1))
-        zero = full((1, 1), 0.0, dtype="float16")
-        x = self.ln_kv(self.kv_proj(self.post_layernorm(where(keep, hidden, zero))))
-        return where(keep, x, zero)
+    def forward(self, hidden: Tensor) -> Tensor:
+        return self.ln_kv(self.kv_proj(self.post_layernorm(hidden)))
 
 
 class SiglipResamplerCrossAttn(nn.Model):
@@ -404,8 +390,7 @@ class SiglipResamplerCrossAttn(nn.Model):
     def forward(
         self, kv_features: Tensor, resampler_pos_embed: Tensor, attention_mask: Tensor, valid: Tensor
     ) -> Tensor:
-        keep = reshape(greater(valid, 0.0), (self.capacity, 1))
-        clean_kv = where(keep, kv_features, full((1, 1), 0.0, dtype="float16"))
+        clean_kv = mul(kv_features, reshape(valid, (self.capacity, 1)))
         q_raw = add(self.query.value(), full((1, 1, 1), 0.0, dtype="float16"))
         q_in = self.ln_q(q_raw)
         k_in = add(clean_kv, resampler_pos_embed)
@@ -523,7 +508,6 @@ def build_siglip_dynamic_vision_encoder(
                 post,
                 graph.view(source, (window, width), axis=0, index=index),
                 graph.view(context, (1, heads, window, dim), axis=2, index=index),
-                graph.view(graph.input("valid_patch_mask"), (window,), axis=0, index=index),
                 outputs=(graph.view(target, (window, width), axis=0, index=index),),
                 layer=layer,
             )
@@ -539,7 +523,6 @@ def build_siglip_dynamic_vision_encoder(
                 graph.call(
                     prep,
                     graph.view(state, (window, width), axis=0, index=index),
-                    graph.view(graph.input("valid_patch_mask"), (window,), axis=0, index=index),
                     outputs=(graph.view(kv_features, (window, config.out_hidden_size), axis=0, index=index),),
                     layer=layer,
                 )
@@ -561,7 +544,6 @@ def build_siglip_dynamic_vision_encoder(
                 graph.call(
                     merger,
                     graph.view(state, (window, width), axis=0, index=index),
-                    graph.view(graph.input("valid_patch_mask"), (window,), axis=0, index=index),
                     outputs=(graph.view(result, (window // 4, config.out_hidden_size), axis=0, index=index),),
                     layer=layer,
                 )

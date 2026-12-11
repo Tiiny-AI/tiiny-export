@@ -19,9 +19,7 @@ from tiiny_craft import (
     Tensor,
     TensorTransform,
     add,
-    full,
     gelu,
-    greater,
     matmul,
     maximum,
     minimum,
@@ -30,7 +28,6 @@ from tiiny_craft import (
     reshape,
     sub,
     transpose,
-    where,
 )
 from tiiny_export.exporters.common.craft.artifacts import LookupAsset
 from tiiny_export.exporters.common.craft.attention import (
@@ -202,12 +199,9 @@ class Gemma4VisionEntry(nn.Model):
         )
 
     def forward(self, pixels: Tensor, pos_x: Tensor, pos_y: Tensor, valid: Tensor) -> Tensor:
-        keep = reshape(greater(valid, 0.0), (self.window, 1))
-        zero = full((1, 1), 0.0, dtype="float16")
-        pixels = where(keep, pixels, zero)
         scaled = mul(sub(pixels, 0.5), 2.0)
         pos = add(self.x_emb(pos_x), self.y_emb(pos_y))
-        return where(keep, add(self.input_proj(scaled), pos), zero)
+        return mul(add(self.input_proj(scaled), pos), reshape(valid, (self.window, 1)))
 
 
 class Gemma4EncoderClippableLinear(nn.Module):
@@ -344,7 +338,6 @@ class Gemma4VisionProjection(nn.Model):
         self.set_checkpoint_bindings(bindings)
 
     def forward(self, hidden: Tensor, cosine: Tensor, sine: Tensor, valid: Tensor) -> tuple[Tensor, Tensor, Tensor]:
-        keep_4d = reshape(greater(valid, 0.0), (1, 1, self.window, 1))
         normed = self.input_layernorm(hidden)
 
         q = reshape(self.q_proj(normed), (1, self.window, self.heads, self.head_dim))
@@ -363,14 +356,15 @@ class Gemma4VisionProjection(nn.Model):
         q = transpose(q, (0, 2, 1, 3))
         k = transpose(k, (0, 2, 1, 3))
         v = transpose(v, (0, 2, 1, 3))
+        if self.kv_precision == "hmfp8":
+            v = mul(v, reshape(valid, (1, 1, self.window, 1)))
         if self.kv_heads != self.heads:
             repeats = self.heads // self.kv_heads
             from tiiny_craft import repeat_interleave
 
             k = repeat_interleave(k, repeats, dim=1)
             v = repeat_interleave(v, repeats, dim=1)
-        zero_4d = full((1, 1, 1, 1), 0.0, dtype="float16")
-        k, v = pack_kv_if_hmfp8(where(keep_4d, k, zero_4d), where(keep_4d, v, zero_4d), kv_precision=self.kv_precision)
+        k, v = pack_kv_if_hmfp8(k, v, kv_precision=self.kv_precision)
         return q, k, v
 
 
@@ -430,15 +424,12 @@ class Gemma4VisionPostAttention(nn.Model):
                     bindings[f"{mod}.{buf}"] = CheckpointBinding(f"{cp}.{buf}", scalar_to_1d)
         self.set_checkpoint_bindings(bindings)
 
-    def forward(self, hidden: Tensor, context: Tensor, valid: Tensor) -> Tensor:
-        keep = reshape(greater(valid, 0.0), (self.window, 1))
-        zero = full((1, 1), 0.0, dtype="float16")
-        context = where(reshape(keep, (1, 1, self.window, 1)), context, full((1, 1, 1, 1), 0.0, dtype="float16"))
+    def forward(self, hidden: Tensor, context: Tensor) -> Tensor:
         attn = self.o_proj(reshape(transpose(context, (0, 2, 1, 3)), (self.window, self.inner)))
         hidden = add(hidden, self.post_attention_layernorm(attn))
         ff_in = self.pre_feedforward_layernorm(hidden)
         ff = self.down_proj(mul(gelu(self.gate_proj(ff_in), approximate=self.approximate), self.up_proj(ff_in)))
-        return where(keep, add(hidden, self.post_feedforward_layernorm(ff)), zero)
+        return add(hidden, self.post_feedforward_layernorm(ff))
 
 
 class Gemma4VisionPoolHead(nn.Model):
@@ -469,9 +460,7 @@ class Gemma4VisionPoolHead(nn.Model):
         self.set_checkpoint_bindings(bindings)
 
     def forward(self, hidden: Tensor, pooling_weights: Tensor, valid: Tensor) -> Tensor:
-        keep = reshape(greater(valid, 0.0), (1, self.capacity, 1))
-        zero = full((1, 1, 1), 0.0, dtype="float16")
-        clean = where(keep, reshape(hidden, (1, self.capacity, self.width)), zero)
+        clean = mul(reshape(hidden, (1, self.capacity, self.width)), reshape(valid, (1, self.capacity, 1)))
         pooled = mul(matmul(pooling_weights, clean), self.root_hidden)
         if self.standardize:
             pooled = mul(sub(pooled, self.std_bias.value()), self.std_scale.value())
@@ -535,13 +524,11 @@ class Gemma4UnifiedVisionStage(nn.Model):
         )
 
     def forward(self, pixel_values: Tensor, pos_x: Tensor, pos_y: Tensor, valid: Tensor) -> Tensor:
-        keep = reshape(greater(valid, 0.0), (self.window, 1))
-        zero = full((1, 1), 0.0, dtype="float16")
-        pixels = where(keep, pixel_values, zero)
-        h = self.patch_ln2(self.patch_dense(self.patch_ln1(pixels)))
-        pos = mul(add(self.x_emb(pos_x), self.y_emb(pos_y)), reshape(valid, (self.window, 1)))
+        keep = reshape(valid, (self.window, 1))
+        h = self.patch_ln2(self.patch_dense(self.patch_ln1(pixel_values)))
+        pos = mul(add(self.x_emb(pos_x), self.y_emb(pos_y)), keep)
         out = self.embedding_projection(self.pre_proj_norm(self.pos_norm(add(h, pos)), self.ones.value()))
-        return reshape(where(keep, out, zero), (1, self.window, self.out_hidden_size))
+        return reshape(mul(out, keep), (1, self.window, self.out_hidden_size))
 
 
 def build_gemma4_dynamic_vision_encoder(
@@ -673,7 +660,6 @@ def build_gemma4_dynamic_vision_encoder(
                 post,
                 graph.view(source, (win, width), axis=0, index=index),
                 graph.view(context, (1, heads, win, dim), axis=2, index=index),
-                graph.view(graph.input("valid_patch_mask"), (win,), axis=0, index=index),
                 outputs=(graph.view(target, (win, width), axis=0, index=index),),
                 layer=layer,
             )
