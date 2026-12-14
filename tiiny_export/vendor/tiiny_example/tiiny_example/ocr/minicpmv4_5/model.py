@@ -539,7 +539,10 @@ class MiniCPMV4_5Model:
                     mode="constant",
                     value=0,
                 )
-            outputs = session.run_named(self._llm_inputs(current_embeds, window_start, valid_length))
+            outputs = session.run_named(
+                self._llm_inputs(current_embeds, window_start, valid_length),
+                outputs=(self.llm_logits_name,),
+            )
             logits = self._last_logits(
                 outputs,
                 self.llm_logits_name,
@@ -594,7 +597,7 @@ class MiniCPMV4_5Model:
             expected_dtype = torch.int32 if name == "position_ids" else torch.float16
             if value.dtype != expected_dtype:
                 raise ValueError(f"Vision tile input {name} has dtype {value.dtype}, expected {expected_dtype}")
-        outputs = self.vision.run_named(tile_inputs)
+        outputs = self.vision.run_named(tile_inputs, outputs=(self.vision_output_name,))
         image_embeds = outputs[self.vision_output_name]
         if image_embeds.dtype != torch.float16:
             raise ValueError(f"Vision output has dtype {image_embeds.dtype}, expected {torch.float16}")
@@ -642,7 +645,10 @@ class MiniCPMV4_5Model:
                 torch.tensor([[token_id]], dtype=torch.long),
                 self.token_embedding_weight,
             ).to(dtype=torch.float16)
-            outputs = session.run_named(self._llm_inputs(token_embedding, current_length, 1))
+            outputs = session.run_named(
+                self._llm_inputs(token_embedding, current_length, 1),
+                outputs=(self.llm_logits_name,),
+            )
             logits = self._last_logits(outputs, self.llm_logits_name)
             sampler_start = time.perf_counter()
             next_token = to_token_int(sampler(logits, input_ids))

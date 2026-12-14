@@ -273,12 +273,18 @@ class HmSession:
         """Bind a pre-allocated device input buffer."""
         self.model.set_dev_input(name, value)
 
-    def run_named(self, inputs: Mapping[str, Any]) -> dict[str, Any]:
+    def run_named(
+        self,
+        inputs: Mapping[str, Any],
+        *,
+        outputs: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
         for name, value in inputs.items():
             self.set_input(name, value)
         self.model.run()
         self.model.sync()
-        return {name: self.output(name) for name in self._output_names}
+        selected = self._output_names if outputs is None else outputs
+        return {name: self.output(name) for name in selected}
 
     def output(self, name: str):
         import torch
@@ -304,13 +310,19 @@ class HmSession:
     def sync(self):
         self.model.sync()
 
-    def forward(self, inputs: Sequence[Any] | Mapping[str, Any]) -> list[Any]:
+    def forward(
+        self,
+        inputs: Sequence[Any] | Mapping[str, Any],
+        *,
+        outputs: Sequence[str] | None = None,
+    ) -> list[Any]:
+        selected = self._output_names if outputs is None else outputs
         if isinstance(inputs, Mapping):
-            outputs = self.run_named(inputs)
-            return [outputs[name] for name in self._output_names]
+            result = self.run_named(inputs, outputs=selected)
+            return [result[name] for name in selected]
         self.forward_async(inputs)
         self.sync()
-        return [self.get_output(i) for i in range(self.get_num_outputs())]
+        return [self.output(name) for name in selected]
 
     def get_num_inputs(self) -> int:
         return self.model.get_num_inputs()
@@ -343,6 +355,13 @@ class CraftSession(HmSession):
     def __init__(self, model: Any, port_map: PortMap):
         super().__init__(model)
         self.port_map = port_map
+        state_phys_outputs = {phys_out for _, phys_out in self.port_map.state_output_pairs}
+        host_outputs = tuple(
+            logical
+            for logical in self.port_map.logical_outputs
+            if self.port_map.resolve_output(logical) not in state_phys_outputs
+        )
+        self._host_outputs: tuple[str, ...] = host_outputs or self.port_map.logical_outputs
         for phys_name in self.port_map.scratch_ports:
             self.model.zero_input(phys_name)
 
@@ -415,17 +434,29 @@ class CraftSession(HmSession):
     def output(self, name: str):
         return super().output(self.port_map.resolve_output(name))
 
-    def run_named(self, inputs: Mapping[str, Any]) -> dict[str, Any]:
+    def run_named(
+        self,
+        inputs: Mapping[str, Any],
+        *,
+        outputs: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
         for name, value in inputs.items():
             self.set_input(name, value)
         self.model.run()
         self.model.sync()
-        return {logical: self.output(logical) for logical in self.port_map.logical_outputs}
+        selected = self._host_outputs if outputs is None else outputs
+        return {logical: self.output(logical) for logical in selected}
 
-    def forward(self, inputs: Sequence[Any] | Mapping[str, Any]) -> list[Any]:
+    def forward(
+        self,
+        inputs: Sequence[Any] | Mapping[str, Any],
+        *,
+        outputs: Sequence[str] | None = None,
+    ) -> list[Any]:
+        selected = self._host_outputs if outputs is None else outputs
         if isinstance(inputs, Mapping):
-            outputs = self.run_named(inputs)
-            return [outputs[name] for name in self.port_map.logical_outputs]
+            result = self.run_named(inputs, outputs=selected)
+            return [result[name] for name in selected]
         if (self.port_map.shared_input_map or self.port_map.logical_inputs) and len(inputs) <= len(
             self.port_map.positional_inputs
         ):
@@ -433,8 +464,8 @@ class CraftSession(HmSession):
                 self.set_input(logical_name, value)
             self.model.run()
             self.model.sync()
-            return [self.output(name) for name in self.port_map.logical_outputs]
-        return super().forward(inputs)
+            return [self.output(name) for name in selected]
+        return super().forward(inputs, outputs=[self.port_map.resolve_output(name) for name in selected])
 
     def reset_caches(self) -> None:
         """Zero all layer and shared state buffers on-device for a clean request."""

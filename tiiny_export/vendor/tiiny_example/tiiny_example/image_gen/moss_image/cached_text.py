@@ -38,11 +38,8 @@ class PrefillTextSession:
             raise ValueError(f"Text length {length} must fit capacity {self.capacity}")
         if not np.all(inputs["linear_attn_mask"][0, :length] == 1):
             raise ValueError("Cached text prefill requires a contiguous valid-token prefix")
-        # set_input can replace the device allocation; bind convolution outputs
-        # after resetting so they update this prompt's buffers, not an old buffer.
         for name in self.cache_names:
-            info = self.model.get_input_info(name)
-            self._set(name, np.zeros(tuple(info.shape), dtype=info.dtype))
+            self.model.zero_input(name)
         for name in self.conv_names:
             output_name = name.replace("past_conv_cache_", "conv_cache_out_")
             self.model.set_dev_output(output_name, self.model.get_dev_input(name))

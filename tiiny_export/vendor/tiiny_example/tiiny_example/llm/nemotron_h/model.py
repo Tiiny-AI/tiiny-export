@@ -144,7 +144,8 @@ class NemotronHModel:
                     np.array([past_length], dtype=np.int32),
                     np.array([current_length], dtype=np.int32),
                     mask,
-                ]
+                ],
+                outputs=(self.prefill.get_output_name(0),),
             )[0]
         prefill_seconds = time.perf_counter() - start
 
@@ -166,7 +167,8 @@ class NemotronHModel:
                     np.array([past_length], dtype=np.int32),
                     np.array([1], dtype=np.int32),
                     np.ones((1, 1), dtype=np.float16),
-                ]
+                ],
+                outputs=(self.decode.get_output_name(0),),
             )[0]
         decode_seconds = time.perf_counter() - start
         total_seconds = time.perf_counter() - total_start

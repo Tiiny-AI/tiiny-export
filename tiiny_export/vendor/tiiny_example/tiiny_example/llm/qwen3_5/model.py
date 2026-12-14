@@ -187,8 +187,7 @@ class Qwen3_5Model:
             self.prefill.bind_shared_caches(self.decode)
             return
         for name in self.state_pairs:
-            shape = self.prefill.model.get_input_info(name).shape
-            self.prefill.model.set_input(name, np.zeros(shape, dtype=np.float16))
+            self.prefill.zero_input(name)
         self._bind_shared_buffers()
 
     @torch.inference_mode()
@@ -264,7 +263,8 @@ class Qwen3_5Model:
                     np.array([past_length], dtype=np.int32),
                     np.array([current_length], dtype=np.int32),
                     valid,
-                ]
+                ],
+                outputs=(self.prefill.get_output_name(0),),
             )[0]
         prefill_seconds = time.perf_counter() - start
 
@@ -291,7 +291,8 @@ class Qwen3_5Model:
                     np.array([past_length], dtype=np.int32),
                     np.array([1], dtype=np.int32),
                     np.ones((1, 1), dtype=np.float16),
-                ]
+                ],
+                outputs=(self.decode.get_output_name(0),),
             )[0]
         decode_seconds = time.perf_counter() - start
         total_seconds = time.perf_counter() - total_start
@@ -369,7 +370,10 @@ class Qwen3_5Model:
                 )
                 session = self.vision_sessions[(image.bucket.width, image.bucket.height)]
                 features = compact_vision_output(
-                    session.forward([bundle.inputs[name] for name in session.input_names])[0],
+                    session.forward(
+                        [bundle.inputs[name] for name in session.input_names],
+                        outputs=(session.get_output_name(0),),
+                    )[0],
                     bundle.compact_indices,
                 )
             if features.shape[0] != end - begin:
