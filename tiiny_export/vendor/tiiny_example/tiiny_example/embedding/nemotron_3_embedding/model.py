@@ -11,7 +11,7 @@ import torch.nn.functional as F
 from safetensors.torch import load_file
 
 from tiiny_example.common.logging import get_logger
-from tiiny_example.common.session import install_weight_packages, load_session, load_tcim
+from tiiny_example.common.session import install_weight_packages, load_session
 from tiiny_example.llm.special_tokenizers.tokenizer_utils import (
     build_tokenizer_from_dir,
 )
@@ -25,7 +25,7 @@ class Nemotron3EmbeddingModel:
 
     def __init__(self, model_dir: str | Path, weight_manager=None) -> None:
         t0 = time.perf_counter()
-        tcim = load_tcim()
+        import tiiny_runtime
 
         self.model_dir = Path(model_dir).expanduser().resolve()
         self.config = json.loads((self.model_dir / "config.json").read_text())
@@ -36,8 +36,8 @@ class Nemotron3EmbeddingModel:
             .to(torch.float16)
             .contiguous()
         )
-        self.weight_manager = weight_manager if weight_manager is not None else tcim.runtime.WeightManager(0)
-        install_weight_packages(self.config, self.model_dir, self.weight_manager, tcim=tcim)
+        self.weight_manager = weight_manager if weight_manager is not None else tiiny_runtime.WeightManager(0)
+        install_weight_packages(self.config, self.model_dir, self.weight_manager)
         ports_map = self.config.get("hmm_ports_paths") or {}
         # Stripped larger buckets reuse the weights of the first one, so load ascending.
         self.sessions = {
@@ -45,7 +45,6 @@ class Nemotron3EmbeddingModel:
                 self.model_dir / self.config["hmm_model_paths"][str(length)],
                 self.weight_manager,
                 ports_path=(self.model_dir / ports_map[str(length)]) if str(length) in ports_map else None,
-                tcim=tcim,
             )
             for length in self.lengths
         }

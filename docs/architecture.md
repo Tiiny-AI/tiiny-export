@@ -66,4 +66,4 @@ Craft packages standardize external weight packaging:
 │   └── <stem>.hmm           # plus <stem>.ports.json
 ```
 
-`tiiny_example` (`common/session.py`, `common/vision.py`) loads manifests via `tcim.runtime.WeightPackage`, binds logical ports through `PortMap` / `CraftSession`, and executes single-bucket dynamic Craft ViT encoders declared by `dynamic_vision` / `vision.dynamic` and `vision_ports_path` across multimodal LLM and embedding models.
+The standalone open-source C++20 direct NPU runtime (`tiiny_export/vendor/tiiny_runtime/` → `tiiny-runtime-base` / `tiiny_runtime`, distributable as prebuilt `aarch64` wheels with zero external SDK or `LD_LIBRARY_PATH`) handles device execution and weight loading. Pure-Python `tiiny_example` (`common/session.py`, `common/vision.py`) loads external manifests via `tiiny_runtime.WeightPackage`, binds logical ports through `PortMap` / `CraftSession` (using on-device fast zero-fill for `sdk_scratch` and KV/state caches), and executes single-bucket dynamic Craft ViT encoders declared by `dynamic_vision` / `vision.dynamic` and `vision_ports_path` across multimodal LLM and embedding models.

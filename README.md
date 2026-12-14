@@ -137,11 +137,11 @@ These directories are preserved after export for incremental reuse.
 
 Reference terminal demos for running exported packages on **Tiiny Pocket** are bundled under [tiiny_export/vendor/tiiny_example](tiiny_export/vendor/tiiny_example/README.md) (covering LLM, VLM, OCR, embedding/reranker, and image generation families).
 
-> **Prerequisites**: Tiiny Pocket (`Linux aarch64` with NPU runtime driver) and **Python 3.12–3.14**.
+> **Prerequisites**: Tiiny Pocket (`Linux aarch64` with NPU kernel driver) and **Python 3.12–3.14** (a C++20 compiler is only needed when building [`tiiny-runtime-base`](tiiny_export/vendor/tiiny_runtime/README.md) from source instead of installing a prebuilt wheel).
 
 1. **Copy the exported package** (`output/<package-name>/`, containing `config.json`, HMM graphs, weight packages, and tokenizer/processor assets) to Tiiny Pocket.
 
-2. **Install `tiiny_example` on Tiiny Pocket** (`uv sync` automatically pulls [`tiiny-runtime-base`](https://pypi.org/project/tiiny-runtime-base/) from PyPI; no `LD_LIBRARY_PATH` needed)
+2. **Install `tiiny_example` on Tiiny Pocket** (`tiiny_example` is pure Python and depends on the standalone open-source [`tiiny-runtime-base`](tiiny_export/vendor/tiiny_runtime/README.md) package; no external SDK or `LD_LIBRARY_PATH` needed)
    ```bash
    cd tiiny_export/vendor/tiiny_example
    uv venv --python 3.12   # 3.12, 3.13, or 3.14
@@ -164,7 +164,8 @@ See [tiiny_export/vendor/tiiny_example/README.md](tiiny_export/vendor/tiiny_exam
 - [Documentation Index](docs/README.md) — architecture, getting started, CLI reference, troubleshooting, and development guide
 - [Supported Models](docs/models/README.md) — per-family export stages, buckets, and commands across LLM, VLM, OCR, embedding/reranker, and image generation
 - [Craft Graph API (`tiiny_craft`)](tiiny_export/vendor/tiiny_craft/README.md) — build custom static NPU graphs, weight bindings, and multi-bucket bundles
-- [TiinyExample Runtime Demos](tiiny_export/vendor/tiiny_example/README.md) — on-device inference demos and runtime conventions
+- [Direct NPU Runtime (`tiiny_runtime`)](tiiny_export/vendor/tiiny_runtime/README.md) — standalone open-source C++20 + `pybind11` NPU runtime
+- [TiinyExample Runtime Demos](tiiny_export/vendor/tiiny_example/README.md) — pure-Python on-device inference demos and runtime conventions
 
 ## License
 

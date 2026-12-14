@@ -1,0 +1,35 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "pybind11>=2.12"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "tiiny-runtime-base"
+version = "0.2.0"
+description = "Open-source direct NPU runtime for Tiiny Pocket (Linux ioctl + pybind11, zero external SDK dependencies)"
+readme = "README.md"
+requires-python = ">=3.12,<3.15"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Tiiny Inc." },
+]
+
+dependencies = [
+    "numpy",
+]
+
+[tool.scikit-build]
+wheel.packages = ["tiiny_runtime"]
+cmake.build-type = "Release"
+sdist.include = ["CMakeLists.txt", "csrc/**"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["tiiny_runtime"]
+lines-after-imports = 2

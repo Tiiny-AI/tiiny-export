@@ -10,7 +10,7 @@ import numpy as np
 
 from tiiny_example.common import HmSession
 from tiiny_example.common.logging import get_logger
-from tiiny_example.common.session import install_weight_packages, load_session, load_tcim
+from tiiny_example.common.session import install_weight_packages, load_session
 from tiiny_example.ocr.pp_ocrv6.processor import (
     PPOCRv6CTCDecoder,
     PPOCRv6RuntimePreprocessor,
@@ -55,9 +55,9 @@ class PPOCRv6RecModel:
             width_buckets=self.width_buckets,
         )
 
-        tcim = load_tcim()
-        self.weight_manager = tcim.runtime.WeightManager(0) if weight_manager is None else weight_manager
-        install_weight_packages(config, self.model_dir, self.weight_manager, tcim=tcim)
+        import tiiny_runtime
+        self.weight_manager = tiiny_runtime.WeightManager(0) if weight_manager is None else weight_manager
+        install_weight_packages(config, self.model_dir, self.weight_manager)
         self.rec_dict: Dict[PPOCRv6RecCredit, HmSession] = {}
         for model_info in config["models"]:
             image_width = int(model_info["image_width"])
@@ -66,7 +66,7 @@ class PPOCRv6RecModel:
             hmm_rec_path = self.model_dir / model_info["hmm_rec_path"]
             ports_path = self.model_dir / model_info["rec_ports_path"] if model_info.get("rec_ports_path") else None
             logger.info("Load recognition model (%s)", credit)
-            self.rec_dict[credit] = load_session(hmm_rec_path, self.weight_manager, ports_path=ports_path, tcim=tcim)
+            self.rec_dict[credit] = load_session(hmm_rec_path, self.weight_manager, ports_path=ports_path)
 
         logger.info("Loaded %s from %s in %.2fs", self.__class__.__name__, self.model_dir, time.perf_counter() - t0)
 

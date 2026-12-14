@@ -4,7 +4,7 @@ Terminal demos for `tiiny_export` runtime packages. Supports **LLM, OCR, embeddi
 
 ## Install
 
-Requires **Tiiny Pocket (`Linux aarch64`)** and **Python 3.12–3.14**. `uv sync` automatically installs [`tiiny-runtime-base`](https://pypi.org/project/tiiny-runtime-base/) from PyPI (no `LD_LIBRARY_PATH` required).
+Requires **Tiiny Pocket (`Linux aarch64`)** and **Python 3.12–3.14**. `tiiny_example` is a **pure-Python** package that depends on the standalone open-source direct NPU runtime [`tiiny-runtime-base`](../tiiny_runtime/README.md) (`tiiny_runtime`).
 
 ```bash
 uv venv --python 3.12   # 3.12, 3.13, or 3.14
@@ -12,9 +12,31 @@ uv sync
 source .venv/bin/activate
 ```
 
-Alternatively, use `pip install -e .` in an existing Python 3.12–3.14 environment.
+Alternatively, use `pip install -e .` in an existing Python 3.12–3.14 environment (`tiiny-runtime-base` is installed automatically from PyPI as a prebuilt wheel with no C++ compiler required).
 
-> Only core runtime dependencies (`tiiny-runtime-base`, `torch`, `transformers`, `safetensors`, `pillow`, `numpy`, `sentencepiece`) are installed by default. If a specific model requires extra packages (e.g. `diffusers`, `onnxruntime`, `opencv-python-headless`, `mistral-common`), see that model's README.
+> Only core runtime dependencies (`tiiny-runtime-base`, `torch`, `torchvision`, `transformers`, `safetensors`, `pillow`, `numpy`, `sentencepiece`) are installed by default. If a specific model requires extra packages (e.g. `diffusers`, `onnxruntime`, `opencv-python-headless`, `mistral-common`), see that model's README.
+
+## Architecture
+
+`tiiny_example` stays pure Python (`py3-none-any`) and delegates all NPU device operations to the standalone [`tiiny-runtime-base`](../tiiny_runtime/README.md) package (`tiiny_runtime`), which talks directly to the Linux NPU kernel driver via `ioctl` with zero external SDK or `LD_LIBRARY_PATH` dependencies.
+
+```text
+<family>/<model>/{model.py, demo.py}        # Model orchestration, tokenization, sampling, tiling
+        │
+tiiny_example/common/session.py             # PortMap, HmSession, CraftSession, install_weight_packages
+tiiny_example/image_gen/common/graph.py     # Graph / TokenBucket wrapper for DiT / diffusion models
+        │
+tiiny_runtime (../tiiny_runtime/)           # Standalone C++20 + pybind11 direct NPU runtime package
+        │
+Linux NPU kernel driver
+```
+
+- **`HmSession` / `CraftSession` (`tiiny_example/common/session.py`)**:
+  - Parses Craft `*.ports.json` via `PortMap` to map logical inputs/outputs, shared inputs, KV/state caches, and `sdk_scratch`.
+  - Uses zero-copy `torch.from_numpy(...)` for outputs and on-device `zero_input(...)` for `sdk_scratch` and `reset_caches()` (zero host buffer allocation and zero PCIe H2D traffic).
+  - Exposes `set_input_slice`, `get_output_slice`, and `copy_input_slice` for partial-buffer transfers and on-device KV/token shifts.
+- **Native runtime internals, exceptions, and env vars**: see [tiiny_runtime/README.md](../tiiny_runtime/README.md).
+
 
 ## Supported families
 

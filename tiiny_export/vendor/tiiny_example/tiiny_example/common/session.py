@@ -1,4 +1,4 @@
-"""Unified host session, PortMap, and weight-package loaders for TCIM Lite."""
+"""Unified host session, PortMap, and weight-package loaders for the direct XH2A runtime."""
 
 from __future__ import annotations
 
@@ -12,13 +12,6 @@ import numpy as np
 
 
 _STATE_RESULT_RE = re.compile(r"^(conv_x|conv_bc|conv|state)_(\d+)$")
-
-
-def load_tcim():
-    """Import the installed ``tcim_lite`` runtime (provided by ``tiiny-runtime-base``)."""
-    import tcim_lite as tcim
-
-    return tcim
 
 
 def _as_contiguous_numpy(value: Any) -> np.ndarray:
@@ -39,10 +32,10 @@ def install_weight_packages(
     weight_manager: Any,
     *,
     components: Sequence[str] | None = None,
-    tcim: Any | None = None,
 ) -> list[str]:
     """Install ``weight_manifests`` and ``weight_packages`` entries from ``config``."""
-    tcim = load_tcim() if tcim is None else tcim
+    import tiiny_runtime
+
     root = Path(model_dir).expanduser().resolve()
     manifests: dict[str, Any] = {}
     for key in ("weight_packages", "weight_manifests"):
@@ -65,7 +58,7 @@ def install_weight_packages(
         if path in seen_paths:
             return
         seen_paths.add(path)
-        with tcim.runtime.WeightPackage(str(path)) as package:
+        with tiiny_runtime.WeightPackage(str(path)) as package:
             package.install(weight_manager)
         installed.append(component)
 
@@ -204,7 +197,7 @@ class PortMap:
 
 
 class HmSession:
-    """Convert host tensors for one TCIM graph and read its outputs back."""
+    """Convert host tensors for one XH2A HMM graph and read its outputs back."""
 
     def __init__(self, model: Any):
         self.model = model
@@ -258,12 +251,27 @@ class HmSession:
     def set_input(self, name: str, value: Any) -> None:
         self.model.set_input(name, _as_contiguous_numpy(value))
 
+    def zero_input(self, name: str) -> None:
+        """Zero a device input buffer directly on the NPU (fast 4 MiB kernel + fallback)."""
+        self.model.zero_input(name)
+
+    def copy_input_slice(self, name: str, axis: int, src_offset: int, dst_offset: int, length: int) -> None:
+        """Copy a contiguous slice within a device input buffer on-device (NPU fast D2D copy)."""
+        self.model.copy_input_slice(name, axis, src_offset, dst_offset, length)
+
+    def set_input_slice(self, name: str, axis: int, offset: int, value: Any) -> None:
+        """Upload only a contiguous slice along ``axis`` into a device input buffer."""
+        self.model.set_input_slice(name, axis, offset, _as_contiguous_numpy(value))
+
+    def get_output_slice(self, name: str, axis: int, offset: int, length: int):
+        """Download only a contiguous slice along ``axis`` from a device output buffer."""
+        import torch
+
+        return torch.from_numpy(self.model.get_output_slice(name, axis, offset, length))
+
     def set_runtime_input(self, name: str, value: Any) -> None:
         """Bind a pre-allocated device input buffer."""
-        if hasattr(self.model, "set_dev_input"):
-            self.model.set_dev_input(name, value)
-        else:
-            self.model.set_input(name, value)
+        self.model.set_dev_input(name, value)
 
     def run_named(self, inputs: Mapping[str, Any]) -> dict[str, Any]:
         for name, value in inputs.items():
@@ -275,7 +283,17 @@ class HmSession:
     def output(self, name: str):
         import torch
 
-        return torch.tensor(self.model.get_output(name).numpy())
+        return torch.from_numpy(self.model.get_output(name).numpy())
+
+    def close(self) -> None:
+        if self.model is not None:
+            self.model.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
 
     def forward_async(self, inputs: Sequence[Any]):
         assert self.model.get_num_inputs() >= len(inputs)
@@ -326,8 +344,7 @@ class CraftSession(HmSession):
         super().__init__(model)
         self.port_map = port_map
         for phys_name in self.port_map.scratch_ports:
-            info = self.model.get_input_info(phys_name)
-            self.model.set_input(phys_name, np.zeros(tuple(info.shape), dtype=np.dtype(info.dtype)))
+            self.model.zero_input(phys_name)
 
     @property
     def logical_input_names(self) -> tuple[str, ...]:
@@ -367,6 +384,31 @@ class CraftSession(HmSession):
             return
         super().set_input(self.port_map.resolve_input(name), value)
 
+    def zero_input(self, name: str) -> None:
+        if name in self.port_map.shared_input_map:
+            for phys_name in self.port_map.shared_input_map[name]:
+                self.model.zero_input(phys_name)
+            return
+        super().zero_input(self.port_map.resolve_input(name))
+
+    def copy_input_slice(self, name: str, axis: int, src_offset: int, dst_offset: int, length: int) -> None:
+        if name in self.port_map.shared_input_map:
+            for phys_name in self.port_map.shared_input_map[name]:
+                self.model.copy_input_slice(phys_name, axis, src_offset, dst_offset, length)
+            return
+        super().copy_input_slice(self.port_map.resolve_input(name), axis, src_offset, dst_offset, length)
+
+    def set_input_slice(self, name: str, axis: int, offset: int, value: Any) -> None:
+        if name in self.port_map.shared_input_map:
+            arr = _as_contiguous_numpy(value)
+            for phys_name in self.port_map.shared_input_map[name]:
+                self.model.set_input_slice(phys_name, axis, offset, arr)
+            return
+        super().set_input_slice(self.port_map.resolve_input(name), axis, offset, value)
+
+    def get_output_slice(self, name: str, axis: int, offset: int, length: int):
+        return super().get_output_slice(self.port_map.resolve_output(name), axis, offset, length)
+
     def set_runtime_input(self, name: str, value: Any) -> None:
         super().set_runtime_input(self.port_map.resolve_input(name), value)
 
@@ -395,22 +437,12 @@ class CraftSession(HmSession):
         return super().forward(inputs)
 
     def reset_caches(self) -> None:
-        """Zero all layer and shared state buffers for a clean request."""
-        zero_cache: dict[tuple[tuple[int, ...], np.dtype], np.ndarray] = {}
+        """Zero all layer and shared state buffers on-device for a clean request."""
         for _, phys_name, _ in self.port_map.cache_ports:
-            info = self.model.get_input_info(phys_name)
-            shape = tuple(info.shape)
-            dtype = np.dtype(info.dtype)
-            buf = zero_cache.get((shape, dtype))
-            if buf is None:
-                buf = np.zeros(shape, dtype=dtype)
-                zero_cache[(shape, dtype)] = buf
-            self.model.set_input(phys_name, buf)
+            self.model.zero_input(phys_name)
         self._bind_state_outputs()
 
     def _bind_state_outputs(self) -> None:
-        if not hasattr(self.model, "set_dev_output"):
-            return
         for phys_in, phys_out in self.port_map.state_output_pairs:
             self.model.set_dev_output(phys_out, self.model.get_dev_input(phys_in))
 
@@ -420,16 +452,11 @@ class CraftSession(HmSession):
             raise ValueError("Cannot bind Craft sessions with different cache port counts")
         self._bind_state_outputs()
         for (_, src_phys, _), (_, dst_phys, _) in zip(self.port_map.cache_ports, other.port_map.cache_ports):
-            buf = self.model.get_dev_input(src_phys)
-            if hasattr(other.model, "set_dev_input"):
-                other.model.set_dev_input(dst_phys, buf)
-            else:
-                other.model.set_input(dst_phys, buf)
-        if hasattr(other.model, "set_dev_output"):
-            dst_map = {phys_in: phys_out for phys_in, phys_out in other.port_map.state_output_pairs}
-            for (_, src_phys, _), (_, dst_phys, _) in zip(self.port_map.cache_ports, other.port_map.cache_ports):
-                if dst_phys in dst_map:
-                    other.model.set_dev_output(dst_map[dst_phys], self.model.get_dev_input(src_phys))
+            other.model.set_dev_input(dst_phys, self.model.get_dev_input(src_phys))
+        dst_map = {phys_in: phys_out for phys_in, phys_out in other.port_map.state_output_pairs}
+        for (_, src_phys, _), (_, dst_phys, _) in zip(self.port_map.cache_ports, other.port_map.cache_ports):
+            if dst_phys in dst_map:
+                other.model.set_dev_output(dst_map[dst_phys], self.model.get_dev_input(src_phys))
 
 
 def load_session(
@@ -439,18 +466,18 @@ def load_session(
     ports_path: str | Path | None = None,
     dummy_inputs: Sequence[str] = (),
     dummy_all_caches: bool = False,
-    tcim: Any | None = None,
 ) -> HmSession:
     """Load either an ONNX ``HmSession`` or a Craft ``CraftSession`` when ``ports_path`` is set."""
-    tcim = load_tcim() if tcim is None else tcim
+    import tiiny_runtime
+
     port_map = PortMap.from_file(ports_path) if ports_path is not None else None
     selected_dummies = list(dummy_inputs)
     if dummy_all_caches and not selected_dummies and port_map is not None:
         selected_dummies = [phys for _, phys, _ in port_map.cache_ports]
-    option = tcim.runtime.Option(weight_manager)
+    option = tiiny_runtime.Option(weight_manager)
     if selected_dummies:
         option.set_dummy_tensors(selected_dummies)
-    model = tcim.runtime.load(str(hmm_path), option=option)
+    model = tiiny_runtime.load(str(hmm_path), option=option)
     if port_map is not None:
         return CraftSession(model, port_map)
     return HmSession(model)

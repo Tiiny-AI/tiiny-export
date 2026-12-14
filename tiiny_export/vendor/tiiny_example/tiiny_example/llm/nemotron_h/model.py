@@ -19,7 +19,6 @@ from tiiny_example.common.session import (
     CraftSession,
     install_weight_packages,
     load_session,
-    load_tcim,
 )
 from tiiny_example.llm.special_tokenizers.tokenizer_utils import build_tokenizer_from_dir
 
@@ -32,13 +31,13 @@ class NemotronHModel:
 
     def __init__(self, model_dir: str | Path, weight_manager: Any | None = None) -> None:
         load_start = time.perf_counter()
-        tcim = load_tcim()
+        import tiiny_runtime
         self.model_dir = Path(model_dir).expanduser().resolve()
         self.config = config = json.loads((self.model_dir / "config.json").read_text(encoding="utf-8"))
         self.context_length = int(config["context_length"])
 
-        self.weight_manager = tcim.runtime.WeightManager(0) if weight_manager is None else weight_manager
-        install_weight_packages(config, self.model_dir, self.weight_manager, tcim=tcim)
+        self.weight_manager = tiiny_runtime.WeightManager(0) if weight_manager is None else weight_manager
+        install_weight_packages(config, self.model_dir, self.weight_manager)
 
         prefill_ports = self.model_dir / config["prefill_ports_path"] if config.get("prefill_ports_path") else None
         decode_ports = self.model_dir / config["decode_ports_path"] if config.get("decode_ports_path") else None
@@ -46,7 +45,6 @@ class NemotronHModel:
             self.model_dir / config["prefill_path"],
             self.weight_manager,
             ports_path=prefill_ports,
-            tcim=tcim,
         )
         self.prefill_length = int(self.prefill.get_input_shape(0)[1])
         self.decode = load_session(
@@ -54,7 +52,6 @@ class NemotronHModel:
             self.weight_manager,
             ports_path=decode_ports,
             dummy_all_caches=isinstance(self.prefill, CraftSession),
-            tcim=tcim,
         )
         if self.decode.get_input_shape(0)[1] != 1:
             raise ValueError("Nemotron-H decode graph must accept one token")

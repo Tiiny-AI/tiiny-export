@@ -23,17 +23,14 @@ logger = get_logger(__name__)
 
 class HMMSession:
     def __init__(self, path, weight_manager):
-        from tiiny_example.common.session import load_tcim
-
-        tcim = load_tcim()
+        import tiiny_runtime
 
         self.path = str(path)
-        self.model = tcim.runtime.load(self.path, option=tcim.runtime.Option(weight_manager))
+        self.model = tiiny_runtime.load(self.path, option=tiiny_runtime.Option(weight_manager))
         raw_inputs = [self.model.get_input_name(i) for i in range(self.model.get_num_inputs())]
         for name in raw_inputs:
             if name == "sdk_scratch":
-                info = self.model.get_input_info(name)
-                self.model.set_input(name, np.zeros(tuple(info.shape), dtype=np.dtype(info.dtype)))
+                self.model.zero_input(name)
         self.sdk_input_names = [name for name in raw_inputs if name != "sdk_scratch"]
         self.input_names = list(self.sdk_input_names)
         self.output_names = [self.model.get_output_name(i) for i in range(self.model.get_num_outputs())]
@@ -99,9 +96,7 @@ class MOSSImageModel:
         if self.config.get("weight_owners"):
             raise ValueError("MOSS Image runtime requires weight_manifests or self-contained HMM graphs")
         resolve_image_size(self.config)
-        from tiiny_example.common.session import load_tcim
-
-        tcim = load_tcim()
+        import tiiny_runtime
 
         self.text_config = json.loads((self.root / self.config["text_config"]).read_text())
         self.tokenizer = AutoTokenizer.from_pretrained(self.root / self.config["tokenizer"], local_files_only=True)
@@ -115,7 +110,7 @@ class MOSSImageModel:
         time_emb_rel = self.config.get("time_embedding")
         self.time_embedding = TimestepEmbedding(self.root / time_emb_rel) if time_emb_rel else None
         self.weight_manifests = self.config.get("weight_manifests") or {}
-        self.weight_manager = weight_manager if weight_manager is not None else tcim.runtime.WeightManager(0)
+        self.weight_manager = weight_manager if weight_manager is not None else tiiny_runtime.WeightManager(0)
         self._weight_packages = []
         self._installed_weights = set()
         self.sessions = {}
@@ -129,10 +124,8 @@ class MOSSImageModel:
         path = (self.root / rel).resolve()
         if path in self._installed_weights:
             return
-        from tiiny_example.common.session import load_tcim
-
-        tcim = load_tcim()
-        pkg = tcim.runtime.WeightPackage(str(path))
+        import tiiny_runtime
+        pkg = tiiny_runtime.WeightPackage(str(path))
         pkg.install(self.weight_manager, pkg.hashes)
         self._weight_packages.append(pkg)
         self._installed_weights.add(path)

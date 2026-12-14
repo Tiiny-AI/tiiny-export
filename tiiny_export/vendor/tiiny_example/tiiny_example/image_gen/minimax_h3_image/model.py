@@ -138,17 +138,14 @@ def check_package(model_dir, width=None, height=None, *, cached_text=False):
 
 class HMMSession:
     def __init__(self, path, weight_manager):
-        from tiiny_example.common.session import load_tcim
-
-        tcim = load_tcim()
+        import tiiny_runtime
 
         self.path = Path(path)
-        self.model = tcim.runtime.load(str(path), option=tcim.runtime.Option(weight_manager))
+        self.model = tiiny_runtime.load(str(path), option=tiiny_runtime.Option(weight_manager))
         raw_inputs = [self.model.get_input_name(i) for i in range(self.model.get_num_inputs())]
         for name in raw_inputs:
             if name == "sdk_scratch":
-                info = self.model.get_input_info(name)
-                self.model.set_input(name, np.zeros(tuple(info.shape), dtype=np.dtype(info.dtype)))
+                self.model.zero_input(name)
         self.input_names = [name for name in raw_inputs if name != "sdk_scratch"]
         self.output_names = [self.model.get_output_name(i) for i in range(self.model.get_num_outputs())]
         self.info = {name: self.model.get_input_info(name) for name in self.input_names}
@@ -207,11 +204,9 @@ class MiniMaxH3ImageModel:
         relative = artifact_path(self.config, component, profile)
         if component not in self._sessions:
             if self._manager is None and self._default_factory:
-                from tiiny_example.common.session import load_tcim
+                import tiiny_runtime
 
-                tcim = load_tcim()
-
-                self._manager = tcim.runtime.WeightManager(0)
+                self._manager = tiiny_runtime.WeightManager(0)
             started = time.perf_counter()
             self._sessions[component] = self._factory(self.root / relative, self._manager)
             self.load_seconds[component] = time.perf_counter() - started
@@ -386,13 +381,11 @@ class MiniMaxH3ImageModel:
         return np.asarray(self.embedding[token_ids], dtype=np.float16)
 
     def _run_schema8_isolated(self, component, bucket_key, **inputs):
-        from tiiny_example.common.session import load_tcim
-
-        tcim = load_tcim()
+        import tiiny_runtime
         relative = self.config["artifacts"][component][str(bucket_key)]
         manifest = self.config["weight_manifests"][component]
-        mgr = tcim.runtime.WeightManager(0)
-        pkg = tcim.runtime.WeightPackage(str(self.root / manifest))
+        mgr = tiiny_runtime.WeightManager(0)
+        pkg = tiiny_runtime.WeightPackage(str(self.root / manifest))
         session = None
         started = time.perf_counter()
         try:
@@ -424,14 +417,12 @@ class MiniMaxH3ImageModel:
 
     def _load_schema8_persistent(self, component, bucket_key):
         if component not in self._sessions:
-            from tiiny_example.common.session import load_tcim
-
-            tcim = load_tcim()
+            import tiiny_runtime
             if self._manager is None and self._default_factory:
-                self._manager = tcim.runtime.WeightManager(0)
+                self._manager = tiiny_runtime.WeightManager(0)
             manifest = self.config["weight_manifests"][component]
             relative = self.config["artifacts"][component][str(bucket_key)]
-            with tcim.runtime.WeightPackage(str(self.root / manifest)) as pkg:
+            with tiiny_runtime.WeightPackage(str(self.root / manifest)) as pkg:
                 pkg.install(self._manager, pkg.hashes)
             started = time.perf_counter()
             self._sessions[component] = self._factory(self.root / relative, self._manager)

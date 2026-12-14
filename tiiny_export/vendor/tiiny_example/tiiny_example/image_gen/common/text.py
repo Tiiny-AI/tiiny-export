@@ -46,16 +46,16 @@ class TextEncoder:
         ids = self.tokenizer(text, return_tensors="pt", truncation=True, max_length=self.max_tokens).input_ids
         ports_path = _craft_ports_path(self.graph.path) if self.cached else None
         if ports_path is not None:
-            from tiiny_example.common.session import CraftSession, load_session, load_tcim
+            from tiiny_example.common.session import CraftSession, load_session
 
-            tcim = load_tcim()
-            manager = tcim.runtime.WeightManager(0)
-            package = tcim.runtime.WeightPackage(self.graph.weights)
+            import tiiny_runtime
+            manager = tiiny_runtime.WeightManager(0)
+            package = tiiny_runtime.WeightPackage(self.graph.weights)
             package.install(manager, package.hashes)
             session = None
             outputs = []
             try:
-                session = load_session(self.graph.path, manager, ports_path=ports_path, tcim=tcim)
+                session = load_session(self.graph.path, manager, ports_path=ports_path)
                 if isinstance(session, CraftSession):
                     session.reset_caches()
                 for offset in range(0, ids.shape[1], self.chunk):

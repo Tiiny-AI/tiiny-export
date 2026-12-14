@@ -18,7 +18,6 @@ from tiiny_example.common.session import (
     CraftSession,
     install_weight_packages,
     load_session,
-    load_tcim,
 )
 from tiiny_example.common.vision import (
     build_dynamic_qwen_vision_inputs,
@@ -72,7 +71,7 @@ class Qwen3VLTextEncoderModel:
 
     def __init__(self, model_dir: str | Path, weight_manager=None) -> None:
         t0 = time.perf_counter()
-        tcim = load_tcim()
+        import tiiny_runtime
 
         self.model_dir = Path(model_dir).expanduser().resolve()
         self.config = json.loads((self.model_dir / "config.json").read_text())
@@ -84,8 +83,8 @@ class Qwen3VLTextEncoderModel:
             .to(torch.float16)
             .contiguous()
         )
-        self.weight_manager = weight_manager if weight_manager is not None else tcim.runtime.WeightManager(0)
-        install_weight_packages(self.config, self.model_dir, self.weight_manager, tcim=tcim)
+        self.weight_manager = weight_manager if weight_manager is not None else tiiny_runtime.WeightManager(0)
+        install_weight_packages(self.config, self.model_dir, self.weight_manager)
         llm_ports = (
             self.model_dir / self.config["prefill_ports_path"] if self.config.get("prefill_ports_path") else None
         )
@@ -93,7 +92,6 @@ class Qwen3VLTextEncoderModel:
             self.model_dir / self.config["hmm_llm_path"],
             self.weight_manager,
             ports_path=llm_ports,
-            tcim=tcim,
         )
         self.chunk_length = self.model.get_input_shape(0)[1]
         self.dynamic_vision_config = (
@@ -111,7 +109,6 @@ class Qwen3VLTextEncoderModel:
                 self.model_dir / self.dynamic_vision_config["hmm_vision_path"],
                 self.weight_manager,
                 ports_path=dyn_ports,
-                tcim=tcim,
             )
         else:
             # Larger buckets are stripped and reuse the weights of the first one, so load in
@@ -122,7 +119,6 @@ class Qwen3VLTextEncoderModel:
                     self.vision[path] = load_session(
                         self.model_dir / path,
                         self.weight_manager,
-                        tcim=tcim,
                     )
         logger.info("Loaded %s from %s in %.2fs", type(self).__name__, self.model_dir, time.perf_counter() - t0)
 

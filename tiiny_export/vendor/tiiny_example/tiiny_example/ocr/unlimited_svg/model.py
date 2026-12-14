@@ -21,7 +21,6 @@ from tiiny_example.common.session import (
     CraftSession,
     install_weight_packages,
     load_session,
-    load_tcim,
 )
 
 
@@ -98,14 +97,14 @@ class UnlimitedSVGModel:
 
     def __init__(self, model_dir: str | Path, weight_manager=None) -> None:
         t0 = time.perf_counter()
-        tcim = load_tcim()
+        import tiiny_runtime
         self.model_dir = Path(model_dir).expanduser().resolve()
         model_dir = self.model_dir
         self.config = config = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))
         self.context_length = int(config["context_length"])
         self.hidden_size = int(config["hidden_size"])
-        self.weight_manager = weight_manager if weight_manager is not None else tcim.runtime.WeightManager(0)
-        install_weight_packages(config, model_dir, self.weight_manager, tcim=tcim)
+        self.weight_manager = weight_manager if weight_manager is not None else tiiny_runtime.WeightManager(0)
+        install_weight_packages(config, model_dir, self.weight_manager)
 
         vision_cfg = config["vision"]
         self.vision_profiles: dict[int, tuple[CraftSession, CraftSession]] = {}
@@ -115,13 +114,11 @@ class UnlimitedSVGModel:
                 model_dir / profile["sam_hmm_path"],
                 self.weight_manager,
                 ports_path=model_dir / profile["sam_ports_path"],
-                tcim=tcim,
             )
             clip = load_session(
                 model_dir / profile["clip_hmm_path"],
                 self.weight_manager,
                 ports_path=model_dir / profile["clip_ports_path"],
-                tcim=tcim,
             )
             self.vision_profiles[size] = (sam, clip)
         self.default_image_size = int(vision_cfg["image_sizes"][0])
@@ -137,7 +134,6 @@ class UnlimitedSVGModel:
             model_dir / config["prefill_path"],
             self.weight_manager,
             ports_path=prefill_ports,
-            tcim=tcim,
         )
         self.prefill_length = self.prefill.get_input_shape(0)[1]
         self.decode = load_session(
@@ -145,7 +141,6 @@ class UnlimitedSVGModel:
             self.weight_manager,
             ports_path=decode_ports,
             dummy_all_caches=True,
-            tcim=tcim,
         )
         if self.decode.get_input_shape(0)[1] != 1:
             raise ValueError("The decode graph must accept one token")

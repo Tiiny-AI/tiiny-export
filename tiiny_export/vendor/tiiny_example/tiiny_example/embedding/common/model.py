@@ -12,7 +12,7 @@ import torch.nn.functional as F
 from safetensors.torch import load_file
 
 from tiiny_example.common.logging import get_logger
-from tiiny_example.common.session import install_weight_packages, load_session, load_tcim
+from tiiny_example.common.session import install_weight_packages, load_session
 from tiiny_example.llm.special_tokenizers.tokenizer_utils import (
     build_tokenizer_from_dir,
 )
@@ -26,13 +26,13 @@ class TextEncoderModel:
 
     def __init__(self, model_dir: str | Path, weight_manager=None) -> None:
         t0 = time.perf_counter()
-        tcim = load_tcim()
+        import tiiny_runtime
 
         self.model_dir = Path(model_dir).expanduser().resolve()
         self.config = json.loads((self.model_dir / "config.json").read_text())
         self.context_length = int(self.config["context_length"])
-        self.weight_manager = weight_manager if weight_manager is not None else tcim.runtime.WeightManager(0)
-        install_weight_packages(self.config, self.model_dir, self.weight_manager, tcim=tcim)
+        self.weight_manager = weight_manager if weight_manager is not None else tiiny_runtime.WeightManager(0)
+        install_weight_packages(self.config, self.model_dir, self.weight_manager)
         ports_path = (
             self.model_dir / self.config["prefill_ports_path"] if self.config.get("prefill_ports_path") else None
         )
@@ -40,7 +40,6 @@ class TextEncoderModel:
             self.model_dir / self.config["hmm_model_path"],
             self.weight_manager,
             ports_path=ports_path,
-            tcim=tcim,
         )
         self.chunk_length = self.model.get_input_shape(0)[1]
         self.tokenizer = build_tokenizer_from_dir(self.model_dir / self.config["tokenizer_path"])

@@ -24,7 +24,6 @@ from tiiny_example.common.session import (
     HmSession,
     install_weight_packages,
     load_session,
-    load_tcim,
 )
 from tiiny_example.common.vision import (
     build_dynamic_qwen_vision_inputs,
@@ -88,7 +87,7 @@ class Qwen3VLModel:
 
     def __init__(self, model_dir: str | Path, weight_manager: Any | None = None) -> None:
         load_start = time.perf_counter()
-        tcim = load_tcim()
+        import tiiny_runtime
 
         self.model_dir = Path(model_dir).expanduser().resolve()
         self.config = config = json.loads((self.model_dir / "config.json").read_text(encoding="utf-8"))
@@ -112,8 +111,8 @@ class Qwen3VLModel:
         self.token_embedding_weight = load_file(str(embedding_path))["weight"].to(torch.float16).contiguous()
         self.hidden_size = int(self.token_embedding_weight.shape[-1])
 
-        self.weight_manager = tcim.runtime.WeightManager(0) if weight_manager is None else weight_manager
-        install_weight_packages(config, self.model_dir, self.weight_manager, tcim=tcim)
+        self.weight_manager = tiiny_runtime.WeightManager(0) if weight_manager is None else weight_manager
+        install_weight_packages(config, self.model_dir, self.weight_manager)
 
         text_prefill_path = self.model_dir / (config.get("prefill_path") or config["models"][0]["hmm_prefill_path"])
         text_decode_path = self.model_dir / (config.get("decode_path") or config["models"][0]["hmm_decode_path"])
@@ -122,7 +121,7 @@ class Qwen3VLModel:
 
         logger.debug("Load text prefill graph")
         self.text_prefill_llm = load_session(
-            text_prefill_path, self.weight_manager, ports_path=prefill_ports, tcim=tcim
+            text_prefill_path, self.weight_manager, ports_path=prefill_ports
         )
         if isinstance(self.text_prefill_llm, CraftSession):
             prefill_names = list(self.text_prefill_llm.logical_input_names)
@@ -134,7 +133,6 @@ class Qwen3VLModel:
                 self.weight_manager,
                 ports_path=decode_ports,
                 dummy_all_caches=True,
-                tcim=tcim,
             )
             decode_names = list(self.text_decode_llm.logical_input_names)
             if not set(self.llm_input_names).issubset(decode_names):
@@ -153,7 +151,6 @@ class Qwen3VLModel:
                 self.weight_manager,
                 ports_path=decode_ports,
                 dummy_inputs=self.cache_names,
-                tcim=tcim,
             )
             decode_names = list(self.text_decode_llm.input_names)
             if not set(self.llm_input_names).issubset(decode_names) or not set(self.cache_names).issubset(decode_names):
@@ -217,7 +214,6 @@ class Qwen3VLModel:
                 self.model_dir / self.dynamic_vision_config["hmm_vision_path"],
                 self.weight_manager,
                 ports_path=dyn_ports,
-                tcim=tcim,
             )
         else:
             for bucket in self.processor.buckets:
@@ -236,7 +232,6 @@ class Qwen3VLModel:
                     self.model_dir / info["hmm_vision_path"],
                     self.weight_manager,
                     ports_path=vision_ports,
-                    tcim=tcim,
                 )
                 if isinstance(session, CraftSession):
                     names = list(session.logical_input_names)

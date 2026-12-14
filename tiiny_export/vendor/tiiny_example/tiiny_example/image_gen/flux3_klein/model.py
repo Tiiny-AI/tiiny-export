@@ -26,19 +26,17 @@ logger = get_logger(__name__)
 
 class HMMSession(HmSession):
     def __init__(self, path, weight_manager):
-        from tiiny_example.common.session import load_tcim
-
-        tcim = load_tcim()
+        import tiiny_runtime
 
         self.path = path
-        super().__init__(tcim.runtime.load(str(path), option=tcim.runtime.Option(weight_manager)))
+        super().__init__(tiiny_runtime.load(str(path), option=tiiny_runtime.Option(weight_manager)))
         self._active_input_names = []
         self._active_input_info = []
         for index in range(self.get_num_inputs()):
             name = self.get_input_name(index)
             info = self.get_input_info(index)
             if name == "sdk_scratch":
-                self.set_input(name, np.zeros(tuple(info.shape), dtype=np.dtype(info.dtype)))
+                self.zero_input(name)
             else:
                 self._active_input_names.append(name)
                 self._active_input_info.append(info)
@@ -136,10 +134,8 @@ class Flux3KleinModel:
             if owner:
                 self._session(component, path=owner)
             if self.weight_manager is None:
-                from tiiny_example.common.session import load_tcim
-
-                tcim = load_tcim()
-                self.weight_manager = tcim.runtime.WeightManager(0)
+                import tiiny_runtime
+                self.weight_manager = tiiny_runtime.WeightManager(0)
             if not self._weights_installed:
                 install_weight_packages(self.config, self.root, self.weight_manager)
                 self._weights_installed = True

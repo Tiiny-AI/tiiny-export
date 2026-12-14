@@ -22,7 +22,6 @@ from tiiny_example.common.session import (
     HmSession,
     install_weight_packages,
     load_session,
-    load_tcim,
 )
 from tiiny_example.llm.special_tokenizers.tokenizer_utils import build_tokenizer_from_dir
 from tiiny_example.ocr.unlimited_ocr.image_processor import (
@@ -237,7 +236,7 @@ class UnlimitedOCRModel:
 
     def __init__(self, model_dir: str | Path, weight_manager=None) -> None:
         t0 = time.perf_counter()
-        tcim = load_tcim()
+        import tiiny_runtime
         self.model_dir = Path(model_dir).expanduser().resolve()
         config_path = self.model_dir / "config.json"
         with config_path.open("r", encoding="utf-8") as config_file:
@@ -249,8 +248,8 @@ class UnlimitedOCRModel:
             self.hidden_size = config["hidden_size"]
             self.sliding_window = config["sliding_window"]
 
-        self.weight_manager = tcim.runtime.WeightManager(0) if weight_manager is None else weight_manager
-        install_weight_packages(config, self.model_dir, self.weight_manager, tcim=tcim)
+        self.weight_manager = tiiny_runtime.WeightManager(0) if weight_manager is None else weight_manager
+        install_weight_packages(config, self.model_dir, self.weight_manager)
 
         prefill_path = self.model_dir / config["prefill_path"]
         decode_path = self.model_dir / config["decode_path"]
@@ -258,7 +257,7 @@ class UnlimitedOCRModel:
         decode_ports = self.model_dir / config["decode_ports_path"] if config.get("decode_ports_path") else None
 
         logger.info("Load prefill model")
-        self.prefill = load_session(prefill_path, self.weight_manager, ports_path=prefill_ports, tcim=tcim)
+        self.prefill = load_session(prefill_path, self.weight_manager, ports_path=prefill_ports)
         self._is_craft = isinstance(self.prefill, CraftSession)
 
         logger.info("Load decode model")
@@ -268,16 +267,15 @@ class UnlimitedOCRModel:
                 self.weight_manager,
                 ports_path=decode_ports,
                 dummy_all_caches=True,
-                tcim=tcim,
             )
             self.prefill.bind_shared_caches(self.decode)
         else:
-            option2 = tcim.runtime.Option(self.weight_manager)
+            option2 = tiiny_runtime.Option(self.weight_manager)
             dummy_tensor_names = [f"model_layers_{i}_self_attn_kcache_input" for i in range(self.num_layers)] + [
                 f"model_layers_{i}_self_attn_vcache_input" for i in range(self.num_layers)
             ]
             option2.set_dummy_tensors(dummy_tensor_names)
-            self.decode = HmSession(tcim.runtime.load(str(decode_path), option=option2))
+            self.decode = HmSession(tiiny_runtime.load(str(decode_path), option=option2))
 
             for tensor_name in dummy_tensor_names:
                 prefill_cache = self.prefill.model.get_dev_input(tensor_name)

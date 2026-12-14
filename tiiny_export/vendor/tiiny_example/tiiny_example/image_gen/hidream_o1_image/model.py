@@ -276,9 +276,7 @@ class HiDreamO1ImageModel:
         latents,
         generator,
     ):
-        from tiiny_example.common.session import load_tcim
-
-        tcim = load_tcim()
+        import tiiny_runtime
         patch = self.patch_size
         prefill_cfg = self.text_prefill_cfg
         prefix_cap = int(prefill_cfg.get("text_tokens", self.max_text_tokens))
@@ -293,7 +291,7 @@ class HiDreamO1ImageModel:
         past_seq_name = bucket_cfg.get("past_seq_length_input", "past_seq_length")
 
         prefill_path = str(self.root / prefill_cfg["hmm_path"])
-        prefill_info = json.loads(tcim.runtime.load_model_info(prefill_path))
+        prefill_info = json.loads(tiiny_runtime.load_model_info(prefill_path))
         prefill_named = {
             "text_embeds",
             "position_cos",
@@ -304,7 +302,7 @@ class HiDreamO1ImageModel:
             "sdk_scratch",
         }
         prefill_caches = [t["name"] for t in prefill_info["input"] if t["name"] not in prefill_named]
-        denoiser_info = json.loads(tcim.runtime.load_model_info(bucket.graph.path))
+        denoiser_info = json.loads(tiiny_runtime.load_model_info(bucket.graph.path))
         denoiser_named = {
             "pixel_patches",
             "timestep_frequency",
@@ -324,7 +322,7 @@ class HiDreamO1ImageModel:
             )
         num_layers = len(prefill_caches) // 2
 
-        wm = tcim.runtime.WeightManager(0)
+        wm = tiiny_runtime.WeightManager(0)
         packages = []
         installed = set()
         for key in ("text_prefill", "denoiser"):
@@ -332,7 +330,7 @@ class HiDreamO1ImageModel:
             if rel:
                 wpath = str((self.root / rel).resolve())
                 if wpath not in installed:
-                    pkg = tcim.runtime.WeightPackage(wpath)
+                    pkg = tiiny_runtime.WeightPackage(wpath)
                     pkg.install(wm, pkg.hashes)
                     packages.append(pkg)
                     installed.add(wpath)
@@ -348,7 +346,7 @@ class HiDreamO1ImageModel:
                 kv_store_length = min(image_capacity, _ceil_64(active_image_tokens))
                 total_active_tokens = past_seq_length + active_image_tokens
 
-                prefill_model = tcim.runtime.load(prefill_path, option=tcim.runtime.Option(wm))
+                prefill_model = tiiny_runtime.load(prefill_path, option=tiiny_runtime.Option(wm))
                 zero_cache = {}
                 for cname in prefill_caches:
                     info = prefill_model.get_input_info(cname)
@@ -392,9 +390,9 @@ class HiDreamO1ImageModel:
                     )
                 )
 
-            opt = tcim.runtime.Option(wm)
+            opt = tiiny_runtime.Option(wm)
             opt.set_dummy_tensors(denoiser_caches)
-            denoiser_model = tcim.runtime.load(bucket.graph.path, option=opt)
+            denoiser_model = tiiny_runtime.load(bucket.graph.path, option=opt)
 
             def predict_branch(branch, t):
                 (

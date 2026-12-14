@@ -21,7 +21,6 @@ from tiiny_example.common.session import (
     HmSession,
     install_weight_packages,
     load_session,
-    load_tcim,
 )
 from tiiny_example.common.vision import (
     build_dynamic_qwen_vision_inputs,
@@ -51,20 +50,20 @@ class Qwen3_5Model:
 
     def __init__(self, model_dir: str | Path, weight_manager: Any | None = None) -> None:
         load_start = time.perf_counter()
-        tcim = load_tcim()
+        import tiiny_runtime
 
         self.model_dir = Path(model_dir).expanduser().resolve()
         self.config = config = json.loads((self.model_dir / "config.json").read_text(encoding="utf-8"))
         self.context_length = int(config["context_length"])
-        self.weight_manager = weight_manager if weight_manager is not None else tcim.runtime.WeightManager(0)
-        install_weight_packages(config, self.model_dir, self.weight_manager, tcim=tcim)
+        self.weight_manager = weight_manager if weight_manager is not None else tiiny_runtime.WeightManager(0)
+        install_weight_packages(config, self.model_dir, self.weight_manager)
 
         prefill_path = self.model_dir / config["prefill_path"]
         decode_path = self.model_dir / config["decode_path"]
         prefill_ports = self.model_dir / config["prefill_ports_path"] if config.get("prefill_ports_path") else None
         decode_ports = self.model_dir / config["decode_ports_path"] if config.get("decode_ports_path") else None
 
-        self.prefill = load_session(prefill_path, self.weight_manager, ports_path=prefill_ports, tcim=tcim)
+        self.prefill = load_session(prefill_path, self.weight_manager, ports_path=prefill_ports)
         self.prefill_length = self.prefill.get_input_shape(0)[1]
         if isinstance(self.prefill, CraftSession):
             self.input_names = list(self.prefill.logical_input_names)
@@ -76,7 +75,6 @@ class Qwen3_5Model:
                 self.weight_manager,
                 ports_path=decode_ports,
                 dummy_all_caches=True,
-                tcim=tcim,
             )
             if self.decode.get_input_shape(0)[1] != 1:
                 raise ValueError("The decode graph must accept one token")
@@ -108,7 +106,6 @@ class Qwen3_5Model:
                 self.weight_manager,
                 ports_path=decode_ports,
                 dummy_inputs=self.cache_names + list(self.state_pairs),
-                tcim=tcim,
             )
             if self.decode.get_input_shape(0)[1] != 1:
                 raise ValueError("The decode graph must accept one token")
@@ -142,7 +139,6 @@ class Qwen3_5Model:
                     self.model_dir / self.dynamic_vision_config["hmm_vision_path"],
                     self.weight_manager,
                     ports_path=dyn_ports,
-                    tcim=tcim,
                 )
             else:
                 # Stripped buckets reuse the weights of the first one, so load in config order.
@@ -150,7 +146,6 @@ class Qwen3_5Model:
                     (int(info["image_width"]), int(info["image_height"])): load_session(
                         self.model_dir / info["hmm_vision_path"],
                         self.weight_manager,
-                        tcim=tcim,
                     )
                     for info in config["models"]
                 }
