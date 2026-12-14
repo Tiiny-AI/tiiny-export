@@ -1,0 +1,1 @@
+"""Shared architectures utilities."""

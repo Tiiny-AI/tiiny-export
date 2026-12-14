@@ -49,8 +49,8 @@ from typing import Callable, Optional
 import torch
 from PIL import Image, ImageOps
 
-from tiiny_example.common import Sampler
 from tiiny_example.common.logging import get_logger, setup_logging
+from tiiny_example.common.sampler import Sampler
 from tiiny_example.ocr.unlimited_ocr.image_processor import image_transform
 from tiiny_example.ocr.unlimited_ocr.model import (
     UnlimitedOCRModel,

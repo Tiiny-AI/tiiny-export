@@ -19,8 +19,8 @@ tiiny-export --model-type minicpmv4_6 --model-dir /path/to/MiniCPM-V-4.6 --max-c
 
 ## Model Module Partitioning
 
-- **Runtime:** image resizing/slicing (`448×448` tiles in `downsample_mode="4x"`), tokenization, embedding lookup, sampling, single position axis, `linear_attn_mask`, past/current lengths, and KV/state feedback.
-- **Exported Graph:** `vision_encoder` (27-layer vision tower with 2×2 merger over 32×32 patches and 70×70 base position grid) and `llm` (24-layer 3-linear/1-full attention decoder and LM head; five text inputs: embeddings, one position axis, past/current lengths and `linear_attn_mask`). Prefill updates recurrent GDN inputs in place and returns 18 convolution caches; decode returns logits, 18 convolution caches and 18 recurrent states for the next step alongside full-attention KV buffers.
+- **Runtime:** image resizing/slicing (`448×448` tiles in `downsample_mode="4x"`), tokenization, embedding lookup, sampling, single position axis, `linear_mask`, past/current lengths, and KV/state feedback.
+- **Exported Graph:** `vision_encoder` (27-layer vision tower with 2×2 merger over 32×32 patches and 70×70 base position grid) and `llm` (24-layer 3-linear/1-full attention decoder and LM head; five text inputs: embeddings, one position axis, past/current lengths and `linear_mask`). Prefill updates recurrent GDN inputs in place and returns 18 convolution caches; decode returns logits, 18 convolution caches and 18 recurrent states for the next step alongside full-attention KV buffers.
 - **Copied Assets:** `token_embedding.safetensors` and tokenizer/processor assets.
 
 ## Notes and Limitations

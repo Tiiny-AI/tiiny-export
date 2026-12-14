@@ -24,6 +24,8 @@ tiiny-export --model-type gpt_oss_20b --model-dir /models/gpt-oss-20b-BF16 --out
 
 ## Notes and Limitations
 
+- Prefill and decode accept `hidden`, `past`, `current` and `mask`. Both graphs return `logits`.
+
 - Weights default to 4-bit `ssfp` (`--int8` selects 8-bit). Quant groups are `attention` and `moe`. Native Craft defaults to HMFP full-attention caches and FP16 sliding caches.
 - `sliding_window=128` is published in `config.json`. Sliding layers read only the trailing 128-token window (using sliding caches of `ceil((128 + tokens - 1)/16)*16`).
 - Floating Torch reference execution through `craft.Session` validates graph wiring without SSFP quantization (MTP compaction unsupported); compiled NPU/ISIM execution and quantized accuracy must be validated on target checkpoints before deployment.

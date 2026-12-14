@@ -305,3 +305,23 @@ def test_minimax_h3_package_only_recovers_recorded_precision(tmp_path: Path, mon
     assert cfg["precision"]["denoiser"] == 8
     assert cfg["precision"]["vae"] == 8
     assert cfg["precision"]["vision_encoder"] == 8
+
+
+def test_firered_shared_text_paths(tmp_path: Path) -> None:
+    from tiiny_export.exporters.ocr.firered_ocr.config_builder import FireRedOCRConfigBuilder
+    from tiiny_export.exporters.ocr.firered_ocr.specs import MODELS
+
+    cfg = MODELS["firered_ocr"]
+    reg = ArtifactRegistry()
+    for length in cfg.input_sequence_lengths:
+        _record_craft(reg, tmp_path, "llm", length, f"text_{length}", {})
+    for size in cfg.image_sizes:
+        _record_craft(reg, tmp_path, "vision_encoder", size, "vision", {})
+    save_file({"weight": torch.ones(2, 4)}, tmp_path / cfg.embeddings["token_embedding.safetensors"])
+    config = FireRedOCRConfigBuilder(
+        model_name="firered_ocr", cfg=cfg, output_dir=str(tmp_path), create_time="test"
+    ).build(artifact_registry=reg)
+    for mode, length in (("prefill", 256), ("decode", 1)):
+        assert config[f"{mode}_path"] == f"llm/text_{length}.hmm"
+        assert config[f"{mode}_ports_path"] == f"llm/text_{length}.ports.json"
+        assert all(bucket[f"hmm_{mode}_path"] == config[f"{mode}_path"] for bucket in config["models"])

@@ -55,6 +55,8 @@ class FireRedOCRConfigBuilder:
 
         prefill_seq_len = max(self._cfg.input_sequence_lengths)
         decode_seq_len = min(self._cfg.input_sequence_lengths)
+        prefill_path = self._hmm_path(artifact_registry, "llm", prefill_seq_len)
+        decode_path = self._hmm_path(artifact_registry, "llm", decode_seq_len)
         models = []
         for image_size in self._cfg.image_sizes:
             width, height = (int(value) for value in image_size.split(":"))
@@ -70,8 +72,8 @@ class FireRedOCRConfigBuilder:
                     "image_width": width,
                     "image_height": height,
                     "hmm_vision_path": self._hmm_path(artifact_registry, "vision_encoder", image_size),
-                    "hmm_prefill_path": self._hmm_path(artifact_registry, "llm", prefill_seq_len),
-                    "hmm_decode_path": self._hmm_path(artifact_registry, "llm", decode_seq_len),
+                    "hmm_prefill_path": prefill_path,
+                    "hmm_decode_path": decode_path,
                     "max_patch_tokens": max_patch_tokens,
                     "max_image_tokens": max_patch_tokens // self._cfg.vision_spatial_merge_size**2,
                     "max_grid_hw": max(grid_h, grid_w),
@@ -106,6 +108,8 @@ class FireRedOCRConfigBuilder:
             "weight_packages": {
                 comp: self._relpath(packages[comp]["index"]) for comp in ("vision_encoder", "llm")
             },
+            "prefill_path": prefill_path,
+            "decode_path": decode_path,
             "prefill_ports_path": self._port_path(artifact_registry, "llm", prefill_seq_len),
             "decode_ports_path": self._port_path(artifact_registry, "llm", decode_seq_len),
         }

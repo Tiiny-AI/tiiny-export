@@ -177,9 +177,9 @@ class Qwen35Graph:
         head_stage = bindings.bind_model(head)
         builder = tir.GraphBuilder({
             "hidden": hidden,
-            "time_ids": time_ids,
-            "height_ids": height_ids,
-            "width_ids": width_ids,
+            "time_position_ids": time_ids,
+            "height_position_ids": height_ids,
+            "width_position_ids": width_ids,
             "valid": valid,
             "current": current,
             "linear_mask": linear_mask,

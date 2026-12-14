@@ -40,6 +40,8 @@ tiiny-export --model-type firered_ocr --model-dir /models/FireRed-OCR --output-n
 - The `768:768` vision profile has a static `2304`-patch (`576` image-token) grid; `config.json`
   publishes `max_patch_tokens`, `max_image_tokens`, `max_grid_hw`, and `num_grid_per_side` along
   with per-profile `hmm_vision_path`, `hmm_prefill_path`, and `hmm_decode_path` under `models`.
+  The Qwen3-VL runtime loads the shared text graphs from top-level `prefill_path` and `decode_path`
+  with their matching `prefill_ports_path` and `decode_ports_path` descriptors.
 - KV caches and M-RoPE tables cover `16384` positions at batch size `1`. Only the gathered last
   position is projected; trim padding with `current_input_length` when validating.
 - Packaging requires every declared stage and profile.

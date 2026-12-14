@@ -6,14 +6,14 @@ import json
 import time
 from pathlib import Path
 
-import numpy as np
 import torch
 import torch.nn.functional as F
 from safetensors.torch import load_file
 
 from tiiny_example.common.logging import get_logger
-from tiiny_example.common.session import install_weight_packages, load_session
-from tiiny_example.llm.special_tokenizers.tokenizer_utils import (
+from tiiny_example.common.runtime.resources import SessionOwner
+from tiiny_example.common.runtime.weights import install_weight_packages
+from tiiny_example.common.tokenizers.tokenizer_utils import (
     build_tokenizer_from_dir,
 )
 
@@ -21,24 +21,25 @@ from tiiny_example.llm.special_tokenizers.tokenizer_utils import (
 logger = get_logger(__name__)
 
 
-class TextEncoderModel:
+class TextEncoderModel(SessionOwner):
     """Load one text graph and run it in fixed-length chunks."""
 
     def __init__(self, model_dir: str | Path, weight_manager=None) -> None:
+        with self.loading_sessions(weight_manager):
+            self._load_package(model_dir)
+
+    def _load_package(self, model_dir: str | Path) -> None:
         t0 = time.perf_counter()
-        import tiiny_runtime
 
         self.model_dir = Path(model_dir).expanduser().resolve()
         self.config = json.loads((self.model_dir / "config.json").read_text())
         self.context_length = int(self.config["context_length"])
-        self.weight_manager = weight_manager if weight_manager is not None else tiiny_runtime.WeightManager(0)
         install_weight_packages(self.config, self.model_dir, self.weight_manager)
         ports_path = (
             self.model_dir / self.config["prefill_ports_path"] if self.config.get("prefill_ports_path") else None
         )
-        self.model = load_session(
+        self.model = self.open_session(
             self.model_dir / self.config["hmm_model_path"],
-            self.weight_manager,
             ports_path=ports_path,
         )
         self.chunk_length = self.model.get_input_shape(0)[1]
@@ -66,8 +67,8 @@ class TextEncoderModel:
             logits = self.model.forward(
                 [
                     F.pad(F.embedding(chunk, self.embedding_weight), (0, 0, 0, pad)),
-                    np.array([past_length], dtype=np.int32),
-                    np.array([current_length], dtype=np.int32),
+                    torch.tensor([past_length], dtype=torch.int32),
+                    torch.tensor([current_length], dtype=torch.int32),
                 ]
             )[0]
         # The exported final layer selects the last valid token within each chunk.

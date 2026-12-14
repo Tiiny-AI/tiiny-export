@@ -68,8 +68,7 @@ class AnimaModel:
             ids = torch.tensor([[qwen.pad_token_id or qwen.eos_token_id]])
         t5ids = t5(prompt, add_special_tokens=False, return_tensors="pt").input_ids
         t5ids = torch.cat([t5ids, torch.tensor([[t5.eos_token_id]])], dim=1)[:, : self.t5_max_text_tokens]
-        graph = self.text_encoder.load()
-        try:
+        with self.text_encoder as graph:
             embeds = pad_tokens(F.embedding(ids, self.embedding), self.text_chunk)
             t5embeds = pad_tokens(
                 F.embedding(t5ids, self.t5_embedding),
@@ -84,8 +83,6 @@ class AnimaModel:
                 t5embeds,
                 weights,
             )[0]
-        finally:
-            graph.close()
 
     @torch.inference_mode()
     def generate(
@@ -104,7 +101,6 @@ class AnimaModel:
         bucket = select_bucket(self.transformer_buckets, width // 16 * (height // 16))
         positive = self.condition(prompt)
         negative = self.condition(negative_prompt) if guidance != 1 else None
-        dit = bucket.graph.load()
         h, w = height // 16, width // 16
         count = h * w
         generator = torch.Generator().manual_seed(seed)
@@ -132,7 +128,7 @@ class AnimaModel:
             pred = dit(*args)[0]
             return unpatchify(pred.reshape(1, -1, 64)[:, :count], h * 2, w * 2, 16)
 
-        try:
+        with bucket.graph as dit:
             for i, t in enumerate(sigmas[:-1]):
                 pred = predict(positive, t)
                 if negative is not None:
@@ -140,8 +136,6 @@ class AnimaModel:
                     pred = uncond + guidance * (pred - uncond)
                 latents = self.sampler.step(latents, pred, t, sigmas[i + 1], generator)
                 logger.info("Denoise %d/%d", i + 1, steps)
-        finally:
-            dit.close()
         image = self.vae.decode(latents)
         logger.info("Generated %dx%d image in %.2fs", image.width, image.height, time.perf_counter() - started)
         return image

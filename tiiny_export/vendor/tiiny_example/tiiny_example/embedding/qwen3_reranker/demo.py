@@ -27,9 +27,9 @@ def main() -> None:
 
     from tiiny_example.embedding.qwen3_reranker.model import Qwen3RerankerModel
 
-    model = Qwen3RerankerModel(args.model_dir)
-    t0 = time.perf_counter()
-    scores = model.score(args.query, args.document, args.instruction)
+    with Qwen3RerankerModel(args.model_dir) as model:
+        t0 = time.perf_counter()
+        scores = model.score(args.query, args.document, args.instruction)
     elapsed = time.perf_counter() - t0
 
     ranking = sorted(range(len(args.document)), key=lambda index: float(scores[index]), reverse=True)

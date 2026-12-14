@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import copy
 import json
-import re
 import sys
 import time
 from collections.abc import Callable
@@ -17,35 +16,26 @@ from PIL import Image
 from safetensors.torch import load_file
 from transformers import GenerationConfig
 
-from tiiny_example.common.logging import get_logger
-from tiiny_example.common.sampler import Sampler
-from tiiny_example.common.session import (
-    CraftSession,
-    HmSession,
-    install_weight_packages,
-    load_session,
-)
-from tiiny_example.common.vision import (
-    build_dynamic_qwen_vision_inputs,
-    decode_stream_delta,
-    is_dynamic_vision_config,
-    resolve_qwen_vision_head_dims,
-    run_dynamic_vision,
-    to_token_int,
-)
-
-from .image_processor import LogicalImage, Qwen3VLImageProcessor
-from .rope import (
+from tiiny_example.architectures.qwen3_vl.dynamic import build_dynamic_qwen_vision_inputs, resolve_qwen_vision_head_dims
+from tiiny_example.architectures.qwen3_vl.image_processor import LogicalImage, Qwen3VLImageProcessor
+from tiiny_example.architectures.qwen3_vl.rope import (
     find_image_token_spans,
     get_decode_position_ids,
     get_mrope_position_ids,
 )
-from .vision_inputs import build_vision_inputs, compact_vision_output
+from tiiny_example.architectures.qwen3_vl.vision_inputs import build_vision_inputs, compact_vision_output
+from tiiny_example.common.dynamic_vision import is_dynamic_vision_config, run_dynamic_vision
+from tiiny_example.common.logging import get_logger
+from tiiny_example.common.runtime.resources import SessionOwner
+from tiiny_example.common.runtime.session import HmSession
+from tiiny_example.common.runtime.weights import install_weight_packages
+from tiiny_example.common.sampler import Sampler
+from tiiny_example.common.streaming import decode_stream_delta, to_token_int
+from tiiny_example.llm.common.cache import load_attention_pair
 
 
 logger = get_logger(__name__)
 
-CACHE_PATTERN = re.compile(r"^model_layers_(\d+)_self_attn_[kv]cache_input$")
 VISION_INPUTS = (
     "hidden_states",
     "pos_indices",
@@ -82,12 +72,15 @@ def _last_logits(logits: torch.Tensor, valid_length: int | None = None) -> torch
     raise ValueError(f"Unexpected logits shape {tuple(logits.shape)}")
 
 
-class Qwen3VLModel:
+class Qwen3VLModel(SessionOwner):
     """Run a Qwen3-VL package: text graphs, vision buckets and deepstack fusion."""
 
     def __init__(self, model_dir: str | Path, weight_manager: Any | None = None) -> None:
+        with self.loading_sessions(weight_manager):
+            self._load_package(model_dir)
+
+    def _load_package(self, model_dir: str | Path) -> None:
         load_start = time.perf_counter()
-        import tiiny_runtime
 
         self.model_dir = Path(model_dir).expanduser().resolve()
         self.config = config = json.loads((self.model_dir / "config.json").read_text(encoding="utf-8"))
@@ -111,109 +104,21 @@ class Qwen3VLModel:
         self.token_embedding_weight = load_file(str(embedding_path))["weight"].to(torch.float16).contiguous()
         self.hidden_size = int(self.token_embedding_weight.shape[-1])
 
-        self.weight_manager = tiiny_runtime.WeightManager(0) if weight_manager is None else weight_manager
         install_weight_packages(config, self.model_dir, self.weight_manager)
 
-        text_prefill_path = self.model_dir / (config.get("prefill_path") or config["models"][0]["hmm_prefill_path"])
-        text_decode_path = self.model_dir / (config.get("decode_path") or config["models"][0]["hmm_decode_path"])
-        prefill_ports = self.model_dir / config["prefill_ports_path"] if config.get("prefill_ports_path") else None
-        decode_ports = self.model_dir / config["decode_ports_path"] if config.get("decode_ports_path") else None
-
-        logger.debug("Load text prefill graph")
-        self.text_prefill_llm = load_session(
-            text_prefill_path, self.weight_manager, ports_path=prefill_ports
-        )
-        if isinstance(self.text_prefill_llm, CraftSession):
-            prefill_names = list(self.text_prefill_llm.logical_input_names)
-            self.cache_names = self.text_prefill_llm.cache_names
-            self.llm_input_names = prefill_names
-            logger.debug("Load text decode graph")
-            self.text_decode_llm = load_session(
-                text_decode_path,
-                self.weight_manager,
-                ports_path=decode_ports,
-                dummy_all_caches=True,
-            )
-            decode_names = list(self.text_decode_llm.logical_input_names)
-            if not set(self.llm_input_names).issubset(decode_names):
-                raise RuntimeError("The text decode graph does not accept the prefill input names")
-            self.text_prefill_llm.bind_shared_caches(self.text_decode_llm)
-        else:
-            prefill_names = list(self.text_prefill_llm.input_names)
-            self.cache_names = tuple(name for name in prefill_names if CACHE_PATTERN.match(name))
-            if not self.cache_names:
-                raise RuntimeError("The text prefill graph exposes no KV-cache inputs")
-            self.llm_input_names = [name for name in prefill_names if name not in self.cache_names]
-
-            logger.debug("Load text decode graph")
-            self.text_decode_llm = load_session(
-                text_decode_path,
-                self.weight_manager,
-                ports_path=decode_ports,
-                dummy_inputs=self.cache_names,
-            )
-            decode_names = list(self.text_decode_llm.input_names)
-            if not set(self.llm_input_names).issubset(decode_names) or not set(self.cache_names).issubset(decode_names):
-                raise RuntimeError("The text decode graph does not accept the prefill input names")
-            for name in self.cache_names:
-                self.text_decode_llm.set_runtime_input(name, self.text_prefill_llm.model.get_dev_input(name))
-
-        self.vision_prefill_llm = self.text_prefill_llm
-        self.vision_decode_llm = self.text_decode_llm
-
-        self.llm_embed_name = next(
-            (name for name in ("input_1", "inputs_embeds") if name in self.llm_input_names),
-            None,
-        )
-        self.llm_past_name = next(
-            (name for name in ("valid_length", "past_seq_length") if name in self.llm_input_names),
-            None,
-        )
-        self.llm_current_name = next(
-            (name for name in ("current_length", "current_input_length") if name in self.llm_input_names),
-            None,
-        )
-        expected_names = {
-            self.llm_embed_name,
-            self.llm_past_name,
-            self.llm_current_name,
-            "time_position_ids",
-            "height_position_ids",
-            "width_position_ids",
-            "deepstack_image_embeds_0",
-            "deepstack_image_embeds_1",
-            "deepstack_image_embeds_2",
-        }
-        if None in expected_names or set(self.llm_input_names) != expected_names:
-            raise RuntimeError(f"Unexpected LLM graph inputs: {self.llm_input_names}")
-
-        embed_shape = self.text_prefill_llm.input_shape(self.llm_embed_name)
-        self.prefill_length = int(embed_shape[1])
-        if self.text_decode_llm.input_shape(self.llm_embed_name)[1] != 1:
-            raise RuntimeError("The text decode graph must accept one token")
-        output_names = (
-            self.text_prefill_llm.logical_output_names
-            if isinstance(self.text_prefill_llm, CraftSession)
-            else self.text_prefill_llm.output_names
-        )
-        if "logits" not in output_names:
-            raise RuntimeError("The text prefill graph has no logits output")
-        self.logits_index = output_names.index("logits")
+        self.text_prefill_llm, self.text_decode_llm = load_attention_pair(self, self.model_dir, config)
+        self.prefill_length = self.text_prefill_llm.input_shape("inputs_embeds")[1]
+        if self.text_decode_llm.input_shape("inputs_embeds")[1] != 1:
+            raise ValueError("The decode graph must accept one token")
 
         logger.debug("Load vision buckets")
         self.dynamic_vision_config = config.get("dynamic_vision") if is_dynamic_vision_config(config) else None
         self.dynamic_vision_session: HmSession | None = None
         self.vision_sessions: dict[tuple[int, int], HmSession] = {}
         if self.dynamic_vision_config is not None:
-            dyn_ports = (
-                self.model_dir / self.dynamic_vision_config["ports_path"]
-                if self.dynamic_vision_config.get("ports_path")
-                else None
-            )
-            self.dynamic_vision_session = load_session(
+            self.dynamic_vision_session = self.open_session(
                 self.model_dir / self.dynamic_vision_config["hmm_vision_path"],
-                self.weight_manager,
-                ports_path=dyn_ports,
+                ports_path=self.model_dir / self.dynamic_vision_config["ports_path"],
             )
         else:
             for bucket in self.processor.buckets:
@@ -227,20 +132,13 @@ class Qwen3VLModel:
                 )
                 if info is None:
                     raise KeyError(f"No vision graph configured for {bucket.width}x{bucket.height}")
-                vision_ports = self.model_dir / info["vision_ports_path"] if info.get("vision_ports_path") else None
-                session = load_session(
+                session = self.open_session(
                     self.model_dir / info["hmm_vision_path"],
-                    self.weight_manager,
-                    ports_path=vision_ports,
+                    ports_path=self.model_dir / info["vision_ports_path"],
                 )
-                if isinstance(session, CraftSession):
-                    names = list(session.logical_input_names)
-                    outputs = list(session.logical_output_names)
-                    patch_cap = session.input_shape("hidden_states")[0]
-                else:
-                    names = list(session.input_names)
-                    outputs = list(session.output_names)
-                    patch_cap = session.get_input_shape(names.index("hidden_states"))[0]
+                names = session.logical_input_names
+                outputs = session.logical_output_names
+                patch_cap = session.input_shape("hidden_states")[0]
                 if set(names) != set(VISION_INPUTS) or not set(VISION_OUTPUTS).issubset(outputs):
                     raise RuntimeError(f"Vision graph contract mismatch for {bucket.width}x{bucket.height}")
                 if patch_cap != bucket.max_patch_tokens:
@@ -264,33 +162,6 @@ class Qwen3VLModel:
             time.perf_counter() - load_start,
         )
 
-    def _run(
-        self,
-        session: HmSession,
-        embeddings: torch.Tensor,
-        position_ids: torch.Tensor,
-        past_length: int,
-        current_length: int,
-        deepstack: tuple[torch.Tensor, torch.Tensor, torch.Tensor],
-    ) -> torch.Tensor:
-        if position_ids.shape != (3, 1, embeddings.shape[1]):
-            raise ValueError(f"Expected position ids [3,1,{embeddings.shape[1]}], got {tuple(position_ids.shape)}")
-        inputs = {
-            self.llm_embed_name: embeddings.to(dtype=torch.float16),
-            "time_position_ids": position_ids[0, 0].to(dtype=torch.int32),
-            "height_position_ids": position_ids[1, 0].to(dtype=torch.int32),
-            "width_position_ids": position_ids[2, 0].to(dtype=torch.int32),
-            self.llm_past_name: torch.tensor([past_length], dtype=torch.int32),
-            self.llm_current_name: torch.tensor([current_length], dtype=torch.int32),
-        }
-        for index, value in enumerate(deepstack):
-            inputs[f"deepstack_image_embeds_{index}"] = value.to(dtype=torch.float16)
-        for name, value in inputs.items():
-            session.set_input(name, value.detach().cpu().contiguous())
-        session.model.run()
-        session.sync()
-        return session.output("logits")
-
     def _prefill(
         self,
         session: HmSession,
@@ -299,6 +170,8 @@ class Qwen3VLModel:
         deepstack_images: list[tuple[int, int, tuple[torch.Tensor, torch.Tensor, torch.Tensor]]],
     ) -> tuple[torch.Tensor, float, float]:
         sequence_length = input_embeds.shape[1]
+        if position_ids.shape != (3, 1, sequence_length):
+            raise ValueError(f"Expected position ids [3,1,{sequence_length}], got {tuple(position_ids.shape)}")
         if sequence_length > self.context_length:
             raise ValueError(f"Prompt length {sequence_length} exceeds context length {self.context_length}")
         logits = None
@@ -326,14 +199,18 @@ class Qwen3VLModel:
                     deepstack[index][:, destination_start:destination_end] = features[index][
                         source_start:source_end
                     ].unsqueeze(0)
-            logits = self._run(
-                session,
-                embeddings,
-                positions,
-                window_start,
-                valid_length,
-                (deepstack[0], deepstack[1], deepstack[2]),
-            )
+            inputs = {
+                "inputs_embeds": embeddings,
+                "time_position_ids": positions[0, 0],
+                "height_position_ids": positions[1, 0],
+                "width_position_ids": positions[2, 0],
+                "past_seq_length": torch.tensor([window_start], dtype=torch.int32),
+                "current_input_length": torch.tensor([valid_length], dtype=torch.int32),
+                "deepstack_image_embeds_0": deepstack[0],
+                "deepstack_image_embeds_1": deepstack[1],
+                "deepstack_image_embeds_2": deepstack[2],
+            }
+            logits = session.run_named(inputs, outputs=("logits",))["logits"]
             logits = _last_logits(logits, valid_length=valid_length)
         prefill_time = time.time() - start
         return (
@@ -364,6 +241,7 @@ class Qwen3VLModel:
             return "", {
                 "prompt_tokens": 0,
                 "generated_tokens": 0,
+                "decode_steps": 0,
                 "prefill_seconds": 0.0,
                 "decode_seconds": 0.0,
                 "prefill_tps": 0.0,
@@ -497,36 +375,13 @@ class Qwen3VLModel:
                 )
                 session = self.vision_sessions[(logical_image.bucket.width, logical_image.bucket.height)]
                 vision_start = time.time()
-                if isinstance(session, CraftSession):
-                    raw_outputs = session.run_named(bundle.inputs)
-                    image_encode_time += time.time() - vision_start
-                    image_embeds = compact_vision_output(
-                        raw_outputs["pooler_output"],
-                        bundle.compact_indices,
-                    )
-                    deepstack = tuple(
-                        compact_vision_output(
-                            raw_outputs[f"deepstack_features_{index}"],
-                            bundle.compact_indices,
-                        )
-                        for index in range(3)
-                    )
-                else:
-                    session.forward_async([bundle.inputs[name] for name in session.input_names])
-                    session.sync()
-                    image_encode_time += time.time() - vision_start
-                    output_names = session.output_names
-                    image_embeds = compact_vision_output(
-                        session.get_output(output_names.index("pooler_output")),
-                        bundle.compact_indices,
-                    )
-                    deepstack = tuple(
-                        compact_vision_output(
-                            session.get_output(output_names.index(f"deepstack_features_{index}")),
-                            bundle.compact_indices,
-                        )
-                        for index in range(3)
-                    )
+                raw_outputs = session.run_named(bundle.inputs, outputs=VISION_OUTPUTS)
+                image_encode_time += time.time() - vision_start
+                image_embeds = compact_vision_output(raw_outputs["pooler_output"], bundle.compact_indices)
+                deepstack = tuple(
+                    compact_vision_output(raw_outputs[f"deepstack_features_{index}"], bundle.compact_indices)
+                    for index in range(3)
+                )
             if image_embeds.shape[0] != logical_image.image_tokens:
                 raise ValueError(
                     f"Vision returned {image_embeds.shape[0]} image tokens, expected {logical_image.image_tokens}"
@@ -536,7 +391,7 @@ class Qwen3VLModel:
 
         logger.debug("Prefill with %s embedding", "vision" if logical_images else "text")
         logits, prefill_time, prefill_tokens_per_sec = self._prefill(
-            self.vision_prefill_llm if logical_images else self.text_prefill_llm,
+            self.text_prefill_llm,
             input_embeds,
             position_ids,
             deepstack_images,
@@ -555,13 +410,13 @@ class Qwen3VLModel:
             stream_callback(first_delta)
 
         decode_time = 0.0
+        decode_tokens = 0
         decode_tokens_per_sec = 0.0
         generated: list[int] = []
         if first_token not in self.eos_token_ids and not stop_reached:
             logger.debug("Decode with %s embedding", "vision" if logical_images else "text")
-            decode_session = self.vision_decode_llm if logical_images else self.text_decode_llm
             token_id = first_token
-            decode_tokens = 0
+            zero_deepstack = torch.zeros((1, 1, self.hidden_size), dtype=torch.float16)
             decode_start = time.time()
             for past_length in range(input_seq_len, input_seq_len + max_new_tokens - 1):
                 decode_tokens += 1
@@ -569,15 +424,19 @@ class Qwen3VLModel:
                     torch.tensor([[token_id]], dtype=torch.long),
                     self.token_embedding_weight,
                 ).to(dtype=torch.float16)
-                zero_deepstack = tuple(torch.zeros((1, 1, self.hidden_size), dtype=torch.float16) for _ in range(3))
-                logits = self._run(
-                    decode_session,
-                    token_embedding,
-                    get_decode_position_ids(position_ids, past_length - input_seq_len + 1),
-                    past_length,
-                    1,
-                    zero_deepstack,
-                )
+                positions = get_decode_position_ids(position_ids, past_length - input_seq_len + 1)
+                inputs = {
+                    "inputs_embeds": token_embedding,
+                    "time_position_ids": positions[0, 0],
+                    "height_position_ids": positions[1, 0],
+                    "width_position_ids": positions[2, 0],
+                    "past_seq_length": torch.tensor([past_length], dtype=torch.int32),
+                    "current_input_length": torch.tensor([1], dtype=torch.int32),
+                    "deepstack_image_embeds_0": zero_deepstack,
+                    "deepstack_image_embeds_1": zero_deepstack,
+                    "deepstack_image_embeds_2": zero_deepstack,
+                }
+                logits = self.text_decode_llm.run_named(inputs, outputs=("logits",))["logits"]
                 logits = _last_logits(logits)
                 sampler_start = time.time()
                 next_token = sampler(logits, generated_ids[:, : past_length + 1])
@@ -606,6 +465,7 @@ class Qwen3VLModel:
         stats: dict[str, Any] = {
             "prompt_tokens": int(input_seq_len),
             "generated_tokens": generated_tokens,
+            "decode_steps": decode_tokens,
             "prefill_seconds": prefill_time,
             "decode_seconds": decode_time,
             "prefill_tps": prefill_tokens_per_sec,

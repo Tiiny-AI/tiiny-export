@@ -31,9 +31,9 @@ def main() -> None:
         with Image.open(path) as image:
             images.append(image.convert("RGB"))
 
-    model = Qwen3VLRerankerModel(args.model_dir)
-    t0 = time.perf_counter()
-    score = model.score(args.query, args.document, document_images=images)
+    with Qwen3VLRerankerModel(args.model_dir) as model:
+        t0 = time.perf_counter()
+        score = model.score(args.query, args.document, document_images=images)
     elapsed = time.perf_counter() - t0
 
     result = {"score": float(score)}

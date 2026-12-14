@@ -18,17 +18,17 @@ def dit_rope(latent_height, latent_width, valid_text_length, text_bucket, head_d
     phase = (torch.cat((image, text), 0).unsqueeze(-1) * bands).flatten(-2)
     cos = torch.cat((phase.cos(), phase.cos()), -1)[None, :, None]
     sin = torch.cat((phase.sin(), phase.sin()), -1)[None, :, None]
-    return cos.half().numpy(), sin.half().numpy()
+    return cos.half(), sin.half()
 
 
 def text_encoder_inputs(input_ids, token_embedding, config, bucket):
-    ids = np.asarray(input_ids, dtype=np.int64).reshape(-1)
+    ids = torch.as_tensor(input_ids, dtype=torch.int64).reshape(-1)
     length = len(ids)
     if not 0 < length <= bucket:
         raise ValueError(f"Text length {length} does not fit bucket {bucket}")
-    embeds = np.zeros((1, bucket, config["hidden_size"]), dtype=np.float16)
+    embeds = torch.zeros((1, bucket, config["hidden_size"]), dtype=torch.float16)
     embeds[0, :length] = token_embedding[ids]
-    valid = np.zeros((1, bucket), dtype=np.float16)
+    valid = torch.zeros((1, bucket), dtype=torch.float16)
     valid[:, :length] = 1
     rope = config.get("rope_parameters") or config
     theta = float(rope.get("rope_theta", config.get("rope_theta", 1000000.0)))
@@ -41,8 +41,8 @@ def text_encoder_inputs(input_ids, token_embedding, config, bucket):
     return dict(
         inputs_embeds=embeds,
         linear_attn_mask=valid,
-        cos=phase.cos()[None, None].half().numpy(),
-        sin=phase.sin()[None, None].half().numpy(),
+        cos=phase.cos()[None, None].half(),
+        sin=phase.sin()[None, None].half(),
     )
 
 
@@ -61,7 +61,7 @@ def schedule(steps, shift=5.0, training_shift=1.0, training_steps=1000):
     lower = (upper - 1).clamp(min=0)
     nearest = torch.where((sigmas - training[lower]).abs() <= (training[upper] - sigmas).abs(), lower, upper)
     sigmas = torch.unique_consecutive(training[nearest])
-    return (sigmas * training_steps).numpy(), torch.cat((sigmas, torch.zeros(1))).numpy()
+    return (sigmas * training_steps), torch.cat((sigmas, torch.zeros(1)))
 
 
 class TimestepEmbedding:
@@ -76,4 +76,4 @@ class TimestepEmbedding:
         phase = torch.tensor(float(timestep), dtype=torch.float32).double() * frequency
         embedding = torch.cat((phase.cos(), phase.sin()), -1).float()[None].half()
         hidden = F.linear(embedding, self.weights["0.weight"], self.weights["0.bias"])
-        return F.linear(F.silu(hidden), self.weights["2.weight"], self.weights["2.bias"]).numpy()
+        return F.linear(F.silu(hidden), self.weights["2.weight"], self.weights["2.bias"])

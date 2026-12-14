@@ -20,7 +20,7 @@ tiiny-export --model-type qwen3_5_35b_a3b --model-dir /models/Qwen3.5-35B-A3B --
 
 ## Model Module Partitioning
 
-- **Runtime:** tokenization, image preprocessing, patch ordering, embedding insertion, separate M-RoPE `time_position_ids` / `height_position_ids` / `width_position_ids` (published under `text_position_inputs`; text-only requests pass matching sequential positions), `linear_attn_mask` for padded prefill, sampling, KV bookkeeping and conv/recurrent state feedback.
+- **Runtime:** tokenization, image preprocessing, patch ordering, embedding insertion, separate M-RoPE `time_position_ids` / `height_position_ids` / `width_position_ids` (published under `text_position_inputs`; text-only requests pass matching sequential positions), `linear_mask` for padded prefill, sampling, KV bookkeeping and conv/recurrent state feedback.
 - **Exported Graph:** `vision_encoder` (consumes `hidden_states`, `pos_indices`, `pos_weights`, `rotary_pos_ids`, `attention_mask` and `valid_patch_mask`; returns `merged_hidden_states`) and `llm` (hybrid Gated DeltaNet + full-attention MoE decoder with shared expert, final norm and LM head; prefill uses `GDRBlockTriInverse` / `GDRChunkScan` updating recurrent state in place, decode uses `GDRRecurrentScan` returning updated recurrent state, both return convolution states, and full-attention KV caches update in place).
 - **Copied Assets:** `token_embedding.safetensors` and tokenizer directory.
 
@@ -28,7 +28,7 @@ tiiny-export --model-type qwen3_5_35b_a3b --model-dir /models/Qwen3.5-35B-A3B --
 
 - Checkpoints must contain `vision_config` and `model.visual.*` safetensors weights; vision dimensions must be multiples of `patch_size * spatial_merge_size`.
 - Text weights default to 4-bit `ssfp` (`--int8` selects 8-bit); vision uses 8-bit `ssfp` independently of `--int8`. Quant groups are `attention`, `ffn`/`mlp` (shared expert) and `moe` (router and sparse experts).
-- Cache and precomputed RoPE are capped at 65536 even if the checkpoint advertises a longer context; padded prefill requires `linear_attn_mask`, and compiler/runtime must support `GDRBlockTriInverse`, `GDRChunkScan` and `GDRRecurrentScan`.
+- Cache and precomputed RoPE are capped at 65536 even if the checkpoint advertises a longer context; padded prefill requires `linear_mask`, and compiler/runtime must support `GDRBlockTriInverse`, `GDRChunkScan` and `GDRRecurrentScan`.
 - Packaging requires `vision_encoder` and both `llm` buckets; validate quantized accuracy on target runtime before deployment.
 - See [Craft backend](../../exporter/craft.md), [CLI reference](../../reference/cli.md), [shared LLM ABI](../common/llm-abi.md), and [RoPE conventions](../common/rope.md).
 

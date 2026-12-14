@@ -140,7 +140,7 @@ class Gemma4EGraph:
                 published[layer.kind] = (key, value)
             else:
                 hidden = builder.call(stage, hidden, layer_ple, valid, current, attention_mask, outputs=1)
-        program = builder.build(builder.call(head, hidden, current, outputs=1))
+        program = builder.build({"logits": builder.call(head, hidden, current, outputs=1)})
 
         return program, bindings.finish()
 

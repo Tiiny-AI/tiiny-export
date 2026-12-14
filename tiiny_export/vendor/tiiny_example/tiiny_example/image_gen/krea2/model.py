@@ -9,7 +9,7 @@ from tiiny_example.common.logging import get_logger
 
 from ..common.graph import Graph, TokenBucket, select_bucket
 from ..common.tensors import frequency, key_mask, pad_tokens
-from ..common.text import TextEncoder, load_embedding, load_scheduler
+from ..common.text import TextEncoder, load_embedding
 from ..common.vae import TiledVAE
 
 
@@ -48,7 +48,12 @@ class Krea2Model:
             weights["vae"],
             scale=cfg["vae_scale_factor"],
         )
-        self.scheduler = load_scheduler(root / "scheduler/scheduler_config.json")
+        from diffusers import FlowMatchEulerDiscreteScheduler
+
+        sched_cfg = json.loads((root / "scheduler/scheduler_config.json").read_text())
+        sched_cfg = sched_cfg.get("schedule", sched_cfg)
+        self.shift_mu = float(sched_cfg.get("shift_mu", 1.15))
+        self.scheduler = FlowMatchEulerDiscreteScheduler.from_config(sched_cfg)
         self.text_capacity = self.transformer_buckets[0].graph.input_shapes[1][1]
         logger.info("Loaded %s from %s in %.2fs", self.__class__.__name__, root, time.perf_counter() - started)
 
@@ -78,7 +83,6 @@ class Krea2Model:
         # Keep the original template's fixed prefix out of the DiT condition.
         positive = self.text_encoder.encode(prefix + prompt + suffix)[:, 34:]
         negative = self.text_encoder.encode(prefix + negative_prompt + suffix)[:, 34:] if guidance != 1 else None
-        dit = bucket.graph.load()
         text_capacity = self.text_capacity
         h, w = height // 16, width // 16
         count = h * w
@@ -87,7 +91,7 @@ class Krea2Model:
         positions[text_capacity : text_capacity + count, 2] = torch.arange(w).repeat(h)
         latents = torch.randn(1, count, 64, generator=torch.Generator().manual_seed(seed))
         scheduler = self.scheduler
-        scheduler.set_timesteps(sigmas=torch.linspace(1, 1 / steps, steps).numpy(), mu=1.15)
+        scheduler.set_timesteps(sigmas=torch.linspace(1, 1 / steps, steps).numpy(), mu=self.shift_mu)
 
         def predict(condition, t):
             args = [
@@ -107,7 +111,7 @@ class Krea2Model:
                 )
             return dit(*args)[0][:, :count]
 
-        try:
+        with bucket.graph as dit:
             for i, t in enumerate(scheduler.timesteps):
                 pred = predict(positive, t)
                 if negative is not None:
@@ -115,8 +119,6 @@ class Krea2Model:
                     pred = uncond + guidance * (pred - uncond)
                 latents = scheduler.step(pred, t, latents, return_dict=False)[0]
                 logger.info("Denoise %d/%d", i + 1, steps)
-        finally:
-            dit.close()
         latents = latents.reshape(1, h, w, 16, 2, 2).permute(0, 3, 1, 4, 2, 5).reshape(1, 16, h * 2, w * 2)
         image = self.vae.decode(latents)
         logger.info("Generated %dx%d image in %.2fs", image.width, image.height, time.perf_counter() - started)

@@ -1,13 +1,14 @@
-import gc
 import json
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
-import numpy as np
 import torch
 import torch.nn.functional as F
 
 from tiiny_example.common.logging import get_logger
+from tiiny_example.common.runtime.craft import load_session
+from tiiny_example.common.runtime.weights import installed_weights
 
 from ..common.graph import Graph, TokenBucket, select_bucket
 from ..common.tensors import frequency, pad_tokens, to_image
@@ -33,20 +34,20 @@ def _ceil_64(value: int) -> int:
     return ((value + 63) // 64) * 64
 
 
-def _prefill_mask(valid_len: int, padded_prefix: int, cache_capacity: int) -> np.ndarray:
-    mask = np.full((1, 1, padded_prefix, cache_capacity), np.float16(-65504.0), dtype=np.float16)
-    rows = np.arange(padded_prefix)[:, None]
-    cols = np.arange(cache_capacity)[None, :]
+def _prefill_mask(valid_len: int, padded_prefix: int, cache_capacity: int) -> torch.Tensor:
+    mask = torch.full((1, 1, padded_prefix, cache_capacity), -65504.0, dtype=torch.float16)
+    rows = torch.arange(padded_prefix)[:, None]
+    cols = torch.arange(cache_capacity)[None, :]
     valid = (rows < valid_len) & (cols <= rows) & (cols < valid_len)
-    mask[0, 0, valid] = np.float16(0.0)
-    mask[0, 0, valid_len:, 0] = np.float16(0.0)
+    mask[0, 0, valid] = 0.0
+    mask[0, 0, valid_len:, 0] = 0.0
     return mask
 
 
-def _denoiser_mask(valid_len: int, past_seq_length: int, active_image_tokens: int, cache_capacity: int) -> np.ndarray:
-    mask = np.full((1, 1, 1, cache_capacity), np.float16(-65504.0), dtype=np.float16)
-    mask[0, 0, 0, :valid_len] = np.float16(0.0)
-    mask[0, 0, 0, past_seq_length : past_seq_length + active_image_tokens] = np.float16(0.0)
+def _denoiser_mask(valid_len: int, past_seq_length: int, active_image_tokens: int, cache_capacity: int) -> torch.Tensor:
+    mask = torch.full((1, 1, 1, cache_capacity), -65504.0, dtype=torch.float16)
+    mask[0, 0, 0, :valid_len] = 0.0
+    mask[0, 0, 0, past_seq_length : past_seq_length + active_image_tokens] = 0.0
     return mask
 
 
@@ -199,8 +200,6 @@ class HiDreamO1ImageModel:
             logger.info("Generated %dx%d image in %.2fs", image.width, image.height, time.perf_counter() - started)
             return image
 
-        denoiser = bucket.graph.load()
-
         def predict(condition, t):
             text, cos, sin, mask = condition[:4]
             pixels = (
@@ -234,7 +233,7 @@ class HiDreamO1ImageModel:
                 .reshape(1, 3, height, width)
             )
 
-        try:
+        with bucket.graph as denoiser:
             for i, t in enumerate(times):
                 pred = predict(positive, t)
                 if negative is not None:
@@ -254,8 +253,6 @@ class HiDreamO1ImageModel:
                 scale = self.noise_scale_start * (1 - alpha) + self.noise_scale_end * alpha
                 latents = (1 - sigma) * pred + sigma * scale * noise
                 logger.info("Denoise %d/%d", i + 1, len(times))
-        finally:
-            denoiser.close()
         image = to_image(latents)
         logger.info("Generated %dx%d image in %.2fs", image.width, image.height, time.perf_counter() - started)
         return image
@@ -277,6 +274,7 @@ class HiDreamO1ImageModel:
         generator,
     ):
         import tiiny_runtime
+
         patch = self.patch_size
         prefill_cfg = self.text_prefill_cfg
         prefix_cap = int(prefill_cfg.get("text_tokens", self.max_text_tokens))
@@ -322,23 +320,19 @@ class HiDreamO1ImageModel:
             )
         num_layers = len(prefill_caches) // 2
 
-        wm = tiiny_runtime.WeightManager(0)
-        packages = []
-        installed = set()
-        for key in ("text_prefill", "denoiser"):
-            rel = self.weight_manifests.get(key)
-            if rel:
-                wpath = str((self.root / rel).resolve())
-                if wpath not in installed:
-                    pkg = tiiny_runtime.WeightPackage(wpath)
-                    pkg.install(wm, pkg.hashes)
-                    packages.append(pkg)
-                    installed.add(wpath)
+        with ExitStack() as resources:
+            wm = tiiny_runtime.WeightManager(0)
+            resources.callback(wm.close)
+            installed = set()
+            for key in ("text_prefill", "denoiser"):
+                rel = self.weight_manifests.get(key)
+                if rel:
+                    path = (self.root / rel).resolve()
+                    if path not in installed:
+                        resources.enter_context(installed_weights(path, wm))
+                        installed.add(path)
 
-        branches = []
-        denoiser_model = None
-        predict_branch = None
-        try:
+            branches = []
             for cond in [positive, *([negative] if negative is not None else [])]:
                 text, cos, sin, _, valid_len = cond
                 past_seq_length = min(prefix_cap, _ceil_64(valid_len))
@@ -346,40 +340,36 @@ class HiDreamO1ImageModel:
                 kv_store_length = min(image_capacity, _ceil_64(active_image_tokens))
                 total_active_tokens = past_seq_length + active_image_tokens
 
-                prefill_model = tiiny_runtime.load(prefill_path, option=tiiny_runtime.Option(wm))
-                zero_cache = {}
-                for cname in prefill_caches:
-                    info = prefill_model.get_input_info(cname)
-                    key = (tuple(info.shape), np.dtype(info.dtype).str)
-                    buf = zero_cache.get(key)
-                    if buf is None:
-                        buf = np.zeros(tuple(info.shape), dtype=info.dtype)
-                        zero_cache[key] = buf
-                    prefill_model.set_input(cname, buf)
+                prefill = resources.enter_context(load_session(prefill_path, wm))
+                for name in prefill_caches:
+                    prefill.zero_input(name)
 
-                p_cos = np.ones((1, padded_prefix, self.head_dim), dtype=np.float16)
-                p_cos[:, :prefix_cap] = cos[:, :prefix_cap].half().numpy()
-                p_sin = np.zeros((1, padded_prefix, self.head_dim), dtype=np.float16)
-                p_sin[:, :prefix_cap] = sin[:, :prefix_cap].half().numpy()
+                p_cos = torch.ones((1, padded_prefix, self.head_dim), dtype=torch.float16)
+                p_cos[:, :prefix_cap] = cos[:, :prefix_cap].half()
+                p_sin = torch.zeros((1, padded_prefix, self.head_dim), dtype=torch.float16)
+                p_sin[:, :prefix_cap] = sin[:, :prefix_cap].half()
                 p_mask = _prefill_mask(valid_len, padded_prefix, cache_capacity)
 
-                prefill_model.set_input("text_embeds", np.ascontiguousarray(text.half().numpy()))
-                prefill_model.set_input("position_cos", p_cos)
-                prefill_model.set_input("position_sin", p_sin)
-                prefill_model.set_input("attention_mask", p_mask)
-                prefill_model.set_input("past_seq_length", np.asarray([0], dtype=np.int32))
-                prefill_model.set_input("current_input_length", np.asarray([past_seq_length], dtype=np.int32))
-                prefill_model.run()
-                prefill_model.sync()
+                prefill.run_named(
+                    {
+                        "text_embeds": text,
+                        "position_cos": p_cos,
+                        "position_sin": p_sin,
+                        "attention_mask": p_mask,
+                        "past_seq_length": torch.tensor([0], dtype=torch.int32),
+                        "current_input_length": torch.tensor([past_seq_length], dtype=torch.int32),
+                    },
+                    outputs=(),
+                )
 
-                d_cos = np.ones((1, image_capacity, self.head_dim), dtype=np.float16)
-                d_cos[:, : 1 + count] = cos[:, prefix_cap : prefix_cap + 1 + count].half().numpy()
-                d_sin = np.zeros((1, image_capacity, self.head_dim), dtype=np.float16)
-                d_sin[:, : 1 + count] = sin[:, prefix_cap : prefix_cap + 1 + count].half().numpy()
+                d_cos = torch.ones((1, image_capacity, self.head_dim), dtype=torch.float16)
+                d_cos[:, : 1 + count] = cos[:, prefix_cap : prefix_cap + 1 + count].half()
+                d_sin = torch.zeros((1, image_capacity, self.head_dim), dtype=torch.float16)
+                d_sin[:, : 1 + count] = sin[:, prefix_cap : prefix_cap + 1 + count].half()
                 d_mask = _denoiser_mask(valid_len, past_seq_length, active_image_tokens, cache_capacity)
                 branches.append(
                     (
-                        prefill_model,
+                        prefill,
                         d_cos,
                         d_sin,
                         d_mask,
@@ -390,13 +380,17 @@ class HiDreamO1ImageModel:
                     )
                 )
 
-            opt = tiiny_runtime.Option(wm)
-            opt.set_dummy_tensors(denoiser_caches)
-            denoiser_model = tiiny_runtime.load(bucket.graph.path, option=opt)
+            denoiser = resources.enter_context(load_session(bucket.graph.path, wm, dummy_inputs=denoiser_caches))
+
+            cache_bindings = []
+            for layer in range(num_layers):
+                src = 2 * _layer_slot(layer, num_layers, prefill_order)
+                dst = 2 * _layer_slot(layer, num_layers, denoiser_order)
+                cache_bindings.extend((prefill_caches[src + i], denoiser_caches[dst + i]) for i in range(2))
 
             def predict_branch(branch, t):
                 (
-                    prefill_model,
+                    prefill,
                     d_cos,
                     d_sin,
                     d_mask,
@@ -405,36 +399,24 @@ class HiDreamO1ImageModel:
                     kv_store_length,
                     total_active_tokens,
                 ) = branch
-                for layer in range(num_layers):
-                    src_slot = _layer_slot(layer, num_layers, prefill_order)
-                    dst_slot = _layer_slot(layer, num_layers, denoiser_order)
-                    denoiser_model.set_dev_input(
-                        denoiser_caches[dst_slot * 2],
-                        prefill_model.get_dev_input(prefill_caches[src_slot * 2]),
-                    )
-                    denoiser_model.set_dev_input(
-                        denoiser_caches[dst_slot * 2 + 1],
-                        prefill_model.get_dev_input(prefill_caches[src_slot * 2 + 1]),
-                    )
+                prefill.share_inputs(denoiser, cache_bindings)
                 patches = (
                     latents.reshape(1, 3, height // patch, patch, width // patch, patch)
                     .permute(0, 2, 4, 1, 3, 5)
                     .reshape(1, count, -1)
                 )
-                patches = pad_tokens(patches, capacity).half().numpy()
-                timestep = frequency(1000 - t, self.timestep_dim).half().numpy()
-                denoiser_model.set_input("pixel_patches", np.ascontiguousarray(patches))
-                denoiser_model.set_input("timestep_frequency", np.ascontiguousarray(timestep))
-                denoiser_model.set_input("position_cos", d_cos)
-                denoiser_model.set_input("position_sin", d_sin)
-                denoiser_model.set_input("attention_mask", d_mask)
-                denoiser_model.set_input(past_seq_name, np.asarray([past_seq_length], dtype=np.int32))
-                denoiser_model.set_input(active_name, np.asarray([active_image_tokens], dtype=np.int32))
-                denoiser_model.set_input(kv_store_name, np.asarray([kv_store_length], dtype=np.int32))
-                denoiser_model.set_input(total_active_name, np.asarray([total_active_tokens], dtype=np.int32))
-                denoiser_model.run()
-                denoiser_model.sync()
-                pred = torch.from_numpy(denoiser_model.get_output("x_pred").numpy()).float().clone()
+                inputs = {
+                    "pixel_patches": pad_tokens(patches, capacity),
+                    "timestep_frequency": frequency(1000 - t, self.timestep_dim),
+                    "position_cos": d_cos,
+                    "position_sin": d_sin,
+                    "attention_mask": d_mask,
+                    past_seq_name: torch.tensor([past_seq_length], dtype=torch.int32),
+                    active_name: torch.tensor([active_image_tokens], dtype=torch.int32),
+                    kv_store_name: torch.tensor([kv_store_length], dtype=torch.int32),
+                    total_active_name: torch.tensor([total_active_tokens], dtype=torch.int32),
+                }
+                pred = denoiser.run_named(inputs, outputs=("x_pred",))["x_pred"].float()
                 return (
                     pred[:, :count]
                     .reshape(1, height // patch, width // patch, 3, patch, patch)
@@ -456,17 +438,3 @@ class HiDreamO1ImageModel:
                 latents = (1 - sigma) * pred + sigma * scale * noise
                 logger.info("Denoise %d/%d", i + 1, len(times))
             return to_image(latents)
-        finally:
-            predict_branch = None
-            denoiser_model = None
-            branches.clear()
-            gc.collect()
-            for pkg in packages:
-                try:
-                    pkg.uninstall(wm, pkg.hashes)
-                except Exception:
-                    pass
-                try:
-                    pkg.close()
-                except Exception:
-                    pass

@@ -28,16 +28,16 @@ def main() -> None:
 
     from tiiny_example.embedding.qwen3_embedding.model import Qwen3EmbeddingModel
 
-    model = Qwen3EmbeddingModel(args.model_dir)
-    t0 = time.perf_counter()
-    queries = model.encode(
-        args.query,
-        mode="query",
-        normalize=not args.no_normalize,
-        instruction=args.instruction,
-    )
-    documents = model.encode(args.document, normalize=not args.no_normalize)
-    similarity = model.similarity(queries, documents)
+    with Qwen3EmbeddingModel(args.model_dir) as model:
+        t0 = time.perf_counter()
+        queries = model.encode(
+            args.query,
+            mode="query",
+            normalize=not args.no_normalize,
+            instruction=args.instruction,
+        )
+        documents = model.encode(args.document, normalize=not args.no_normalize)
+        similarity = model.similarity(queries, documents)
     elapsed = time.perf_counter() - t0
 
     print(

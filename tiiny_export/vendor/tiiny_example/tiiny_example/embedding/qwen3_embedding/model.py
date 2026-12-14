@@ -9,6 +9,7 @@ import torch
 import torch.nn.functional as F
 
 from tiiny_example.common.logging import get_logger
+from tiiny_example.common.runtime.resources import Closeable
 from tiiny_example.embedding.common.model import TextEncoderModel
 
 
@@ -17,7 +18,7 @@ logger = get_logger(__name__)
 DEFAULT_INSTRUCTION = "Given a web search query, retrieve relevant passages that answer the query"
 
 
-class Qwen3EmbeddingModel:
+class Qwen3EmbeddingModel(Closeable):
     """Encode queries and documents, then compare them by cosine similarity."""
 
     def __init__(self, model_dir: str | Path, weight_manager=None) -> None:
@@ -49,7 +50,7 @@ class Qwen3EmbeddingModel:
         texts = [texts] if isinstance(texts, str) else texts
         if not texts:
             raise ValueError("Provide at least one text")
-        normalize = self.encoder.config["normalize"] if normalize is None else normalize
+        normalize = self.encoder.config.get("normalize", True) if normalize is None else normalize
         vectors = []
         for text in texts:
             vector = self.encoder.forward(self.preprocess(text, mode, instruction))
@@ -59,3 +60,6 @@ class Qwen3EmbeddingModel:
     @staticmethod
     def similarity(queries: torch.Tensor, documents: torch.Tensor) -> torch.Tensor:
         return F.normalize(queries, dim=-1) @ F.normalize(documents, dim=-1).T
+
+    def close(self) -> None:
+        self.encoder.close()

@@ -1,6 +1,7 @@
 import json
 import math
 import time
+from contextlib import closing
 from pathlib import Path
 
 import torch
@@ -8,12 +9,12 @@ import torch.nn.functional as F
 from PIL import Image, ImageOps
 from transformers import AutoProcessor
 
+from tiiny_example.architectures.qwen3_vl.rope import get_mrope_position_ids
 from tiiny_example.common.logging import get_logger
-from tiiny_example.llm.qwen3_vl.rope import get_mrope_position_ids
 
 from ..common.graph import Graph, TokenBucket, select_bucket
 from ..common.tensors import frequency, pad_tokens
-from ..common.text import load_embedding, load_scheduler
+from ..common.text import load_embedding
 from ..common.vae import TiledVAE
 from ..common.vision import vision_inputs
 
@@ -109,7 +110,10 @@ class QwenImage21Model:
         self.rope_frequencies = tuple(
             cfg["rope_theta"] ** (-torch.arange(0, dim, 2).float() / dim) for dim in cfg["rope_axes_dim"]
         )
-        self.scheduler = load_scheduler(root / "scheduler/scheduler_config.json")
+        from diffusers import FlowMatchEulerDiscreteScheduler
+
+        sched_cfg = json.loads((root / "scheduler/scheduler_config.json").read_text())
+        self.scheduler = FlowMatchEulerDiscreteScheduler.from_config(sched_cfg.get("schedule", sched_cfg))
         sc = self.scheduler.config
         self.base_shift = sc.get("base_shift", 0.5)
         self.base_image_tokens = sc.get("base_image_seq_len", 256)
@@ -148,8 +152,7 @@ class QwenImage21Model:
             for grid in grids:
                 count = int(grid.prod())
                 bucket = select_bucket(self.vision_buckets, count)
-                graph = bucket.graph.load()
-                try:
+                with bucket.graph as graph:
                     outputs = graph(
                         *vision_inputs(
                             encoded.pixel_values[patch_offset : patch_offset + count],
@@ -158,8 +161,6 @@ class QwenImage21Model:
                             self.vision_grid_side,
                         )
                     )
-                finally:
-                    graph.close()
                 length = count // 4
                 indexes = slot_positions[slot_offset : slot_offset + length]
                 if indexes.numel() != length:
@@ -171,10 +172,9 @@ class QwenImage21Model:
                 slot_offset += length
             if slot_offset != int(slots.sum()):
                 raise ValueError("Unexpected reference image placeholder count")
-        graph = self.text_encoder.load()
         chunk = self.text_prefill_length
         projected = []
-        try:
+        with self.text_encoder as graph:
             for start in range(0, ids.shape[1], chunk):
                 valid = min(chunk, ids.shape[1] - start)
                 states = pad_tokens(embeds[:, start : start + valid], chunk)
@@ -195,8 +195,6 @@ class QwenImage21Model:
                     torch.tensor([valid], dtype=torch.int32),
                 )[0]
                 projected.append(out[:, :valid])
-        finally:
-            graph.close()
         return torch.cat(projected, dim=1)[:, drop:], slots[drop:]
 
     def rotary(self, segments, h, w):
@@ -300,11 +298,11 @@ class QwenImage21Model:
 
         pos_branch = prepare_branch(prompt)
         neg_branch = prepare_branch(negative_prompt if negative_prompt else " ") if use_cfg else None
-        prefix = self.text_prefix.load()
         zero_frequency = frequency(torch.tensor([0.0, 0.0]))
-        target = None
-        try:
-            target = bucket.graph.load(prefix.manager, cache_source=prefix)
+        with (
+            self.text_prefix as prefix,
+            closing(bucket.graph.load(prefix.manager, cache_source=prefix)) as target,
+        ):
 
             def fill_prefix(branch):
                 segments, _, cos, sin, _, _ = branch
@@ -393,10 +391,6 @@ class QwenImage21Model:
                     pred = uncond + guidance * (pred - uncond)
                 latents = scheduler.step(pred, t, latents, return_dict=False)[0]
                 logger.info("Denoise %d/%d", i + 1, steps)
-        finally:
-            if target:
-                target.close()
-            prefix.close()
         image = self.vae.decode(latents.transpose(1, 2).reshape(1, channels, h, w))
         logger.info("Generated %dx%d image in %.2fs", image.width, image.height, time.perf_counter() - started)
         return image

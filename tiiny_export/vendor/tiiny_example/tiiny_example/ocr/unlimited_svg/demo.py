@@ -33,16 +33,16 @@ def main() -> None:
     setup_logging(args.log_level)
     logger = get_logger(__name__)
 
-    model = UnlimitedSVGModel(args.model_dir)
-    svg_or_raw, raw_text, stats = model.generate(
-        args.image_path,
-        prompt=args.prompt,
-        image_size=args.image_size,
-        max_new_tokens=args.max_new_tokens,
-        temperature=args.temperature,
-        top_k=args.top_k,
-        top_p=args.top_p,
-    )
+    with UnlimitedSVGModel(args.model_dir) as model:
+        svg_or_raw, raw_text, stats = model.generate(
+            args.image_path,
+            prompt=args.prompt,
+            image_size=args.image_size,
+            max_new_tokens=args.max_new_tokens,
+            temperature=args.temperature,
+            top_k=args.top_k,
+            top_p=args.top_p,
+        )
     output_text = raw_text if args.raw else svg_or_raw
     if args.output:
         out_path = Path(args.output)

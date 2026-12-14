@@ -3,6 +3,9 @@
 This page covers the text graphs in the LLM, VLM and autoregressive OCR exporters. Model pages specify extra
 position, mask, vision and state tensors. PP-OCRv6 is a recognizer and does not use this ABI.
 
+Use the [logical input names for each text graph](../../../tiiny_export/vendor/tiiny_example/docs/architecture.md#text-graph-inputs).
+The length names below describe their meaning. Each model calls the ports declared by its exporter.
+
 ## Lengths and padding
 
 `input_sequence_length` is the static input capacity of a bucket, commonly 256 for prefill or 1 for decode.
@@ -17,7 +20,7 @@ length inputs are int32 tensors of shape `[1]` for the batch-1 exports.
 - A RoPE slice window has the bucket's width and starts at `past_seq_length`. Its bounds must fit the precomputed
   table even when some input slots are padding. The valid KV range must also fit the configured cache capacity.
 - Runtime-built masks, M-RoPE ids and deepstack features must follow the same padding layout. Hybrid Qwen3.5 graphs
-  additionally need `linear_attn_mask` and conv/recurrent state feedback; check padded state updates separately.
+  additionally need `linear_mask` and conv/recurrent state feedback; check padded state updates separately.
 
 Verify partial prefill, chunk boundaries, and decode against native execution for the target Craft HMM and runtime.
 Model-specific restrictions still apply. Cache writes are limited by the length input; the tensor capacity remains static.

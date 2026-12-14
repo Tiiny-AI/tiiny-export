@@ -15,7 +15,7 @@ from ..common.tensors import (
     patchify,
     unpatchify,
 )
-from ..common.text import TextEncoder, load_embedding, load_scheduler
+from ..common.text import TextEncoder, load_embedding
 from ..common.vae import TiledVAE
 
 
@@ -52,7 +52,10 @@ class ZImageModel:
         )
         self.vae_scaling_factor = cfg.get("vae_scaling_factor", 0.3611)
         self.vae_shift_factor = cfg.get("vae_shift_factor", 0.1159)
-        self.scheduler = load_scheduler(root / "scheduler/scheduler_config.json")
+        from diffusers import FlowMatchEulerDiscreteScheduler
+
+        sched_cfg = json.loads((root / "scheduler/scheduler_config.json").read_text())
+        self.scheduler = FlowMatchEulerDiscreteScheduler.from_config(sched_cfg.get("schedule", sched_cfg))
         shape = self.transformer_buckets[0].graph.input_shapes
         self.text_capacity = shape[1][0]
         self.latent_channels = shape[0][-1] // 4
@@ -90,7 +93,6 @@ class ZImageModel:
                 enable_thinking=True,
             )
             negative = self.text_encoder.encode(text)[0]
-        dit = bucket.graph.load()
         capacity = bucket.tokens
         text_capacity = self.text_capacity
         h, w = height // 16, width // 16
@@ -148,7 +150,7 @@ class ZImageModel:
                 prediction = dit(*args)[0]
             return unpatchify(prediction[:, :count], h * 2, w * 2, channels)
 
-        try:
+        with bucket.graph as dit:
             for i, t in enumerate(scheduler.timesteps):
                 pred = predict(positive, t)
                 if negative is not None:
@@ -156,8 +158,6 @@ class ZImageModel:
                     pred = uncond + guidance * (pred - uncond)
                 latents = scheduler.step(-pred, t, latents, return_dict=False)[0]
                 logger.info("Denoise %d/%d", i + 1, steps)
-        finally:
-            dit.close()
         image = self.vae.decode(latents / self.vae_scaling_factor + self.vae_shift_factor)
         logger.info("Generated %dx%d image in %.2fs", image.width, image.height, time.perf_counter() - started)
         return image

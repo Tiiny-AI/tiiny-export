@@ -8,6 +8,7 @@ from pathlib import Path
 import torch
 
 from tiiny_example.common.logging import get_logger
+from tiiny_example.common.runtime.resources import Closeable
 from tiiny_example.embedding.common.model import TextEncoderModel
 
 
@@ -21,7 +22,7 @@ PREFIX = (
 SUFFIX = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
 
 
-class Qwen3RerankerModel:
+class Qwen3RerankerModel(Closeable):
     """Build the judge prompt, then read the yes/no logits."""
 
     def __init__(self, model_dir: str | Path, weight_manager=None) -> None:
@@ -57,3 +58,6 @@ class Qwen3RerankerModel:
             logits = self.encoder.forward(self.preprocess(query, document, instruction))
             scores.append(logits[[order.index("yes"), order.index("no")]].softmax(dim=-1)[0])
         return torch.stack(scores)
+
+    def close(self) -> None:
+        self.encoder.close()

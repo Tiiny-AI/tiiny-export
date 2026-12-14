@@ -23,7 +23,7 @@ tiiny-export --model-type qwen3_5_4b --model-dir /models/Qwen3.5-4B --output-nam
 
 ## Model Module Partitioning
 
-- **Runtime:** tokenization, image resize/patch preparation, position interpolation, separate `time_position_ids` / `height_position_ids` / `width_position_ids` (published under `text_position_inputs`; text-only requests pass matching sequential positions), `linear_attn_mask` for padded prefill, embedding insertion, sampling and cache/state bookkeeping.
+- **Runtime:** tokenization, image resize/patch preparation, position interpolation, separate `time_position_ids` / `height_position_ids` / `width_position_ids` (published under `text_position_inputs`; text-only requests pass matching sequential positions), `linear_mask` for padded prefill, embedding insertion, sampling and cache/state bookkeeping.
 - **Exported Graph:** `vision_encoder` (consumes `hidden_states`, `pos_indices`, `pos_weights`, `rotary_pos_ids`, `attention_mask` and `valid_patch_mask`; returns `merged_hidden_states`) and `llm` (hybrid Gated DeltaNet + full-attention decoder, final norm and LM head; prefill uses `GDRBlockTriInverse` / `GDRChunkScan` updating recurrent state in place, decode uses `GDRRecurrentScan` returning updated recurrent state, both return convolution states, and full-attention KV caches update in place).
 - **Copied Assets:** `token_embedding.safetensors`, tokenizer files and `generation_config.json` (generated if absent).
 
@@ -31,7 +31,7 @@ tiiny-export --model-type qwen3_5_4b --model-dir /models/Qwen3.5-4B --output-nam
 
 - Checkpoints must contain `vision_config` and `model.visual.*` safetensors weights; vision dimensions must be multiples of `patch_size * spatial_merge_size`.
 - Text weights default to 4-bit `ssfp` (`--int8` selects 8-bit); vision uses 8-bit `ssfp` independently of `--int8`. Quant groups are `attention` and `mlp`.
-- Context and KV cache capacity are capped at 65536; padded prefill requires `linear_attn_mask`, and the compiler and runtime must support `GDRBlockTriInverse`, `GDRChunkScan` and `GDRRecurrentScan`.
+- Context and KV cache capacity are capped at 65536; padded prefill requires `linear_mask`, and the compiler and runtime must support `GDRBlockTriInverse`, `GDRChunkScan` and `GDRRecurrentScan`.
 - Packaging requires `vision_encoder` and both `llm` buckets; validate quantized mixed text/vision accuracy on target checkpoints before deployment.
 - See [Craft backend](../../exporter/craft.md), [CLI reference](../../reference/cli.md), [shared LLM ABI](../common/llm-abi.md), and [RoPE conventions](../common/rope.md).
 

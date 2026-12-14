@@ -1,6 +1,7 @@
 # Tiiny Export Documentation
 
 - [Architecture](architecture.md): components, artifacts, manifests, and runtime packages.
+- TiinyExample [runtime architecture](../tiiny_export/vendor/tiiny_example/docs/architecture.md) and [code style](../tiiny_export/vendor/tiiny_example/docs/code-style.md) for running exported packages.
 - [Getting Started](getting-started.md): installation, full exports, stages, and packaging.
 - [Troubleshooting](troubleshooting.md): export, compilation, packaging, and numerical issues.
 - [Model Catalog](models/README.md): model-family components, limits, commands, and source entry points.

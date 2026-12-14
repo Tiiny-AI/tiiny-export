@@ -30,11 +30,11 @@ def main() -> None:
     setup_logging(args.log_level)
     logger = get_logger(__name__)
 
-    model = PPOCRv6RecModel(args.model_dir)
-    with Image.open(args.image_path) as image:
-        rgb_image = image.convert("RGB")
-    t0 = time.perf_counter()
-    result = model.recognize(rgb_image)
+    with PPOCRv6RecModel(args.model_dir) as model:
+        with Image.open(args.image_path) as image:
+            rgb_image = image.convert("RGB")
+        t0 = time.perf_counter()
+        result = model.recognize(rgb_image)
     elapsed = time.perf_counter() - t0
 
     formatted = json.dumps(result, ensure_ascii=False, indent=2)

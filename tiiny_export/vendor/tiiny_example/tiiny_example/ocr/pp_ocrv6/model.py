@@ -7,10 +7,12 @@ from pathlib import Path
 from typing import Dict, List
 
 import numpy as np
+import torch
 
-from tiiny_example.common import HmSession
 from tiiny_example.common.logging import get_logger
-from tiiny_example.common.session import install_weight_packages, load_session
+from tiiny_example.common.runtime.resources import SessionOwner
+from tiiny_example.common.runtime.session import HmSession
+from tiiny_example.common.runtime.weights import install_weight_packages
 from tiiny_example.ocr.pp_ocrv6.processor import (
     PPOCRv6CTCDecoder,
     PPOCRv6RuntimePreprocessor,
@@ -26,8 +28,12 @@ class PPOCRv6RecCredit:
     image_height: int = 0
 
 
-class PPOCRv6RecModel:
+class PPOCRv6RecModel(SessionOwner):
     def __init__(self, model_dir: str | Path, weight_manager=None) -> None:
+        with self.loading_sessions(weight_manager):
+            self._load_package(model_dir)
+
+    def _load_package(self, model_dir: str | Path) -> None:
         t0 = time.perf_counter()
         self.model_dir = Path(model_dir).expanduser().resolve()
         config_path = self.model_dir / "config.json"
@@ -55,8 +61,6 @@ class PPOCRv6RecModel:
             width_buckets=self.width_buckets,
         )
 
-        import tiiny_runtime
-        self.weight_manager = tiiny_runtime.WeightManager(0) if weight_manager is None else weight_manager
         install_weight_packages(config, self.model_dir, self.weight_manager)
         self.rec_dict: Dict[PPOCRv6RecCredit, HmSession] = {}
         for model_info in config["models"]:
@@ -64,9 +68,9 @@ class PPOCRv6RecModel:
             image_height = int(model_info["image_height"])
             credit = PPOCRv6RecCredit(image_width=image_width, image_height=image_height)
             hmm_rec_path = self.model_dir / model_info["hmm_rec_path"]
-            ports_path = self.model_dir / model_info["rec_ports_path"] if model_info.get("rec_ports_path") else None
+            ports_path = self.model_dir / model_info["rec_ports_path"]
             logger.info("Load recognition model (%s)", credit)
-            self.rec_dict[credit] = load_session(hmm_rec_path, self.weight_manager, ports_path=ports_path)
+            self.rec_dict[credit] = self.open_session(hmm_rec_path, ports_path=ports_path)
 
         logger.info("Loaded %s from %s in %.2fs", self.__class__.__name__, self.model_dir, time.perf_counter() - t0)
 
@@ -96,13 +100,10 @@ class PPOCRv6RecModel:
                     pad_shape = pixel_values[0].shape
                     for _ in range(self.batch_size - real_count):
                         pixel_values.append(np.zeros(pad_shape, dtype=np.float32))
-                batch_pixel_values = np.concatenate(pixel_values, axis=0).astype(np.float32, copy=False)
+                batch_pixel_values = torch.from_numpy(np.concatenate(pixel_values, axis=0))
 
-                if session.has_input(self.input_name) and session.has_output(self.output_name):
-                    probs = session.run_named({self.input_name: batch_pixel_values})[self.output_name].numpy()
-                else:
-                    outputs = [output.numpy() for output in session.forward([batch_pixel_values])]
-                    probs = self._select_output(session, outputs)
+                inputs = {self.input_name: batch_pixel_values}
+                probs = session.run_named(inputs, outputs=(self.output_name,))[self.output_name].numpy()
                 decoded = self.decoder.greedy_decode_batch(probs)[:real_count]
 
                 for (original_index, preprocessed), (rec_text, rec_score) in zip(chunk, decoded):
@@ -115,9 +116,3 @@ class PPOCRv6RecModel:
                     }
 
         return results
-
-    def _select_output(self, session: HmSession, outputs: List[np.ndarray]) -> np.ndarray:
-        for output_idx in range(session.get_num_outputs()):
-            if session.get_output_name(output_idx) == self.output_name:
-                return outputs[output_idx]
-        return outputs[0]

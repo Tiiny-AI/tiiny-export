@@ -198,7 +198,7 @@ class GptOssGraph:
                     h = builder.call(full_stage, h, past, current, outputs=(h,))
             h = builder.call(tail_stage, h, past, current, mask_h, outputs=1)
             h = builder.call(last_stage, h, past, current, outputs=1)
-            return builder.build(builder.call(head_stage, h, outputs=1))
+            return builder.build({"logits": builder.call(head_stage, h, outputs=1)})
 
         rope = GptOssRope(
             sequence_length=self.sequence_length,
@@ -235,4 +235,4 @@ class GptOssGraph:
             constants=(merged_tail.weights_for(sliding_indices[-1], full_indices[-1]),),
             layer_ports=self.dual_layer_ports(),
         )
-        return builder.build(builder.call(tail_stage, h, past, current, mask_h, cos, sin, outputs=1))
+        return builder.build({"logits": builder.call(tail_stage, h, past, current, mask_h, cos, sin, outputs=1)})

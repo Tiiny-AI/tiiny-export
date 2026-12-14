@@ -50,9 +50,9 @@ def main() -> None:
             repetition_penalty=args.repetition_penalty if args.repetition_penalty is not None else 1.0,
         )
 
-    model = MiniCPMOcrModel(args.model_dir)
-    t0 = time.perf_counter()
-    text = model.generate(images, args.prompt, max_out_len=args.max_new_tokens, sampler=sampler)
+    with MiniCPMOcrModel(args.model_dir) as model:
+        t0 = time.perf_counter()
+        text = model.generate(images, args.prompt, max_out_len=args.max_new_tokens, sampler=sampler)
     elapsed = time.perf_counter() - t0
 
     if args.output:

@@ -31,11 +31,11 @@ def main() -> None:
         with Image.open(path) as image:
             images.append(image.convert("RGB"))
 
-    model = Qwen3VLEmbeddingModel(args.model_dir)
-    t0 = time.perf_counter()
-    query = model.encode(args.query)
-    document = model.encode(args.document, images)
-    similarity = model.similarity(query, document)
+    with Qwen3VLEmbeddingModel(args.model_dir) as model:
+        t0 = time.perf_counter()
+        query = model.encode(args.query)
+        document = model.encode(args.document, images)
+        similarity = model.similarity(query, document)
     elapsed = time.perf_counter() - t0
 
     result = {

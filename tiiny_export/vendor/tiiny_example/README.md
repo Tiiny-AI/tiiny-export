@@ -18,25 +18,34 @@ Alternatively, use `pip install -e .` in an existing Python 3.12–3.14 environm
 
 ## Architecture
 
-`tiiny_example` stays pure Python (`py3-none-any`) and delegates all NPU device operations to the standalone [`tiiny-runtime-base`](../tiiny_runtime/README.md) package (`tiiny_runtime`), which talks directly to the Linux NPU kernel driver via `ioctl` with zero external SDK or `LD_LIBRARY_PATH` dependencies.
+Use a model package exported with the matching version of `tiiny_export`. The examples call
+the [declared graph ports](docs/architecture.md#text-graph-inputs) directly. Re-export older
+packages if their port names or input sets differ.
 
-```text
-<family>/<model>/{model.py, demo.py}        # Model orchestration, tokenization, sampling, tiling
-        │
-tiiny_example/common/session.py             # PortMap, HmSession, CraftSession, install_weight_packages
-tiiny_example/image_gen/common/graph.py     # Graph / TokenBucket wrapper for DiT / diffusion models
-        │
-tiiny_runtime (../tiiny_runtime/)           # Standalone C++20 + pybind11 direct NPU runtime package
-        │
-Linux NPU kernel driver
+Open a model's `model.py` to follow its graph calls. The [architecture guide](docs/architecture.md)
+traces a request from the CLI through prefill and decode, explains how to read the exported
+package and describes tensor ownership, cache bindings and cleanup.
+
+```python
+from tiiny_example.llm.common.model import LLMModel
+
+with LLMModel(model_dir) as model:
+    text, stats = model.generate("Introduce yourself.", max_new_tokens=32)
 ```
 
-- **`HmSession` / `CraftSession` (`tiiny_example/common/session.py`)**:
-  - Parses Craft `*.ports.json` via `PortMap` to map logical inputs/outputs, shared inputs, KV/state caches, and `sdk_scratch`.
-  - Uses zero-copy `torch.from_numpy(...)` for outputs and on-device `zero_input(...)` for `sdk_scratch` and `reset_caches()` (zero host buffer allocation and zero PCIe H2D traffic).
-  - Exposes `set_input_slice`, `get_output_slice`, and `copy_input_slice` for partial-buffer transfers and on-device KV/token shifts.
-- **Native runtime internals, exceptions, and env vars**: see [tiiny_runtime/README.md](../tiiny_runtime/README.md).
+Image schedulers accept Diffusers configurations with `_class_name` and version 1 dynamic Euler configurations with `sampler` and `schedule`. Krea 2 reads `schedule.shift_mu` when supplied. Older Qwen3 embedding packages without `normalize` default to normalized vectors. Call `encode(..., normalize=False)` for raw vectors.
 
+## CPU checks
+
+From this package directory, run the following commands with the core dependencies installed. These tests use simulated device sessions and require no model weights.
+
+```bash
+python -m unittest discover -s tests
+ruff check tiiny_example tests
+ruff format --check tiiny_example tests
+```
+
+For hardware verification, compare the same package, prompt, seed and bucket before and after a change. Check generated token IDs or output tensors and repeat requests on the same model instance. See the [native runtime](../tiiny_runtime/README.md) for device requirements.
 
 ## Supported families
 
@@ -82,9 +91,7 @@ tokenizer/processor assets. Follow the linked README for each demo.
 
 ## Conventions
 
-Each model package stays flat and self-contained (`model.py`, `demo.py`, `README.md`) while following a shared set of coding conventions:
-
-- **CLI (`demo.py`)**: Plain `argparse.ArgumentParser` with consistent flags — `--model-dir` (required), `--image-path` (vision inputs), `--output` (single-file output), `--max-new-tokens` / `--temperature` / `--top-k` / `--top-p` (autoregressive generation), and `--log-level` (`DEBUG`/`INFO`/`WARNING`/`ERROR`, default `INFO`).
-- **Model loading (`model.py`)**: Standalone class with `__init__(self, model_dir: str | Path, weight_manager=None) -> None`, resolving `self.model_dir = Path(model_dir).expanduser().resolve()`, defaulting to single-device `WeightManager(0)`, and logging load duration at the end of `__init__`.
-- **Logging (`tiiny_example.common.logging`)**: Call `setup_logging(args.log_level)` in `demo.py` and `get_logger(__name__)` in modules. All progress, load times, and throughput stats go to `stderr`; `stdout` is reserved for clean final inference output.
-- **Inference execution**: Use `@torch.inference_mode()` for PyTorch ops, validate inputs up front, and return natural domain outputs with standardized `stats` keys (`prompt_tokens`, `generated_tokens`, `prefill_seconds`, `decode_seconds`, `prefill_tps`, `decode_tps`, `total_seconds`).
+Follow the [code style guide](docs/code-style.md) when adding or reviewing a model. Keep the
+input tensors, named graph call and output handling together in `model.py`. See the
+[mask examples](docs/code-style.md#choose-the-mask-from-the-computation) for the distinction
+between length ports, multiplicative token masks and additive attention masks.

@@ -11,7 +11,7 @@ from tiiny_example.common.logging import get_logger
 
 from ..common.graph import Graph
 from ..common.tensors import frequency, key_mask, pad_tokens
-from ..common.text import TextEncoder, load_embedding, load_scheduler
+from ..common.text import TextEncoder, load_embedding
 from ..common.vae import TiledVAE
 
 
@@ -88,7 +88,10 @@ class Flux2KleinModel:
             encoder_tiles=cfg["vae_encoder_tiling"]["tiles"],
             encoder_weights=weights["vae_encoder"],
         )
-        self.scheduler = load_scheduler(root / "scheduler/scheduler_config.json")
+        from diffusers import FlowMatchEulerDiscreteScheduler
+
+        sched_cfg = json.loads((root / "scheduler/scheduler_config.json").read_text())
+        self.scheduler = FlowMatchEulerDiscreteScheduler.from_config(sched_cfg.get("schedule", sched_cfg))
         logger.info("Loaded %s from %s in %.2fs", self.__class__.__name__, root, time.perf_counter() - started)
 
     @torch.inference_mode()
@@ -158,7 +161,6 @@ class Flux2KleinModel:
             enable_thinking=False,
         )
         conditioning = pad_tokens(self.text_encoder.encode(text), self.max_text_tokens)
-        dit = (bucket.edit_graph if references else bucket.graph).load()
         h, w = height // 16, width // 16
         count = h * w
         channels = self.latent_channels
@@ -193,7 +195,7 @@ class Flux2KleinModel:
             sigmas=torch.linspace(1, 1 / steps, steps).numpy(),
             mu=compute_empirical_mu(count, steps),
         )
-        try:
+        with bucket.edit_graph if references else bucket.graph as dit:
             for i, t in enumerate(scheduler.timesteps):
                 if references and self.packed_edit:
                     latent_input = pad_tokens(torch.cat([latents, reference], dim=1), capacity)
@@ -222,8 +224,6 @@ class Flux2KleinModel:
                     prediction = dit(*args)[0]
                 latents = scheduler.step(prediction[:, :count], t, latents, return_dict=False)[0]
                 logger.info("Denoise %d/%d", i + 1, steps)
-        finally:
-            dit.close()
         image = self.vae.decode(latents.transpose(1, 2).reshape(1, channels, h, w))
         logger.info("Generated %dx%d image in %.2fs", image.width, image.height, time.perf_counter() - started)
         return image

@@ -6,8 +6,8 @@ import argparse
 import os
 import time
 
-from tiiny_example.common import Sampler
 from tiiny_example.common.logging import get_logger, setup_logging
+from tiiny_example.common.sampler import Sampler
 from tiiny_example.ocr.unlimited_ocr.model import UnlimitedOCRModel
 
 
@@ -72,49 +72,49 @@ def main() -> None:
     setup_logging(args.log_level)
     logger = get_logger(__name__)
 
-    model = UnlimitedOCRModel(args.model_dir)
-    sampler = None
-    if args.temperature > 0 or args.top_k > 0 or args.top_p < 1.0 or args.repetition_penalty != 1.0:
-        sampler = Sampler(
-            temperature=args.temperature if args.temperature > 0 else 1.0,
-            top_k=args.top_k,
-            top_p=args.top_p,
-            repetition_penalty=args.repetition_penalty,
-        )
+    with UnlimitedOCRModel(args.model_dir) as model:
+        sampler = None
+        if args.temperature > 0 or args.top_k > 0 or args.top_p < 1.0 or args.repetition_penalty != 1.0:
+            sampler = Sampler(
+                temperature=args.temperature if args.temperature > 0 else 1.0,
+                top_k=args.top_k,
+                top_p=args.top_p,
+                repetition_penalty=args.repetition_penalty,
+            )
 
-    def stream_delta(text: str) -> None:
-        print(text, end="", flush=True)
+        def stream_delta(text: str) -> None:
+            print(text, end="", flush=True)
 
-    t0 = time.perf_counter()
-    pdf_input = _is_pdf(args.image_path)
-    image_paths = _pdf_to_images(args.image_path) if pdf_input else [args.image_path]
-    outputs = []
-    markdown_pages = []
+        t0 = time.perf_counter()
+        pdf_input = _is_pdf(args.image_path)
+        image_paths = _pdf_to_images(args.image_path) if pdf_input else [args.image_path]
+        outputs = []
+        markdown_pages = []
 
-    for page_idx, image_path in enumerate(image_paths):
-        page_name = f"page_{page_idx + 1:04d}"
-        page_output_path = ""
-        if args.output:
-            page_output_path = os.path.join(args.output, page_name) if pdf_input else args.output
-        output = model.infer(
-            prompt=args.prompt,
-            image_file=image_path,
-            max_out_len=args.max_new_tokens,
-            sampler=sampler,
-            stream_callback=stream_delta if args.stream else None,
-            output_path=page_output_path,
-            save_results=bool(args.output),
-            max_image_tokens=args.max_image_tokens,
-            shrink_to_fit=not args.no_shrink_to_fit,
-        )
-        outputs.append(output)
+        for page_idx, image_path in enumerate(image_paths):
+            page_name = f"page_{page_idx + 1:04d}"
+            page_output_path = ""
+            if args.output:
+                page_output_path = os.path.join(args.output, page_name) if pdf_input else args.output
+            output = model.infer(
+                prompt=args.prompt,
+                image_file=image_path,
+                max_out_len=args.max_new_tokens,
+                sampler=sampler,
+                stream_callback=stream_delta if args.stream else None,
+                output_path=page_output_path,
+                save_results=bool(args.output),
+                max_image_tokens=args.max_image_tokens,
+                shrink_to_fit=not args.no_shrink_to_fit,
+            )
+            outputs.append(output)
 
-        if pdf_input and page_output_path:
-            result_path = os.path.join(page_output_path, "result.md")
-            if os.path.exists(result_path):
-                with open(result_path, "r", encoding="utf-8") as result_file:
-                    markdown = result_file.read().replace("![](images/", f"![]({page_name}/images/")
-                markdown_pages.append(f"# {page_name}\n\n{markdown}")
+            if pdf_input and page_output_path:
+                result_path = os.path.join(page_output_path, "result.md")
+                if os.path.exists(result_path):
+                    with open(result_path, "r", encoding="utf-8") as result_file:
+                        markdown = result_file.read().replace("![](images/", f"![]({page_name}/images/")
+                    markdown_pages.append(f"# {page_name}\n\n{markdown}")
 
     if pdf_input and args.output and markdown_pages:
         os.makedirs(args.output, exist_ok=True)

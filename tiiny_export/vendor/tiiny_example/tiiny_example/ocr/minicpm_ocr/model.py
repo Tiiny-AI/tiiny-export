@@ -16,13 +16,11 @@ from PIL import Image
 from safetensors.torch import load_file
 
 from tiiny_example.common.logging import get_logger
+from tiiny_example.common.runtime.craft import CraftSession
+from tiiny_example.common.runtime.resources import SessionOwner
+from tiiny_example.common.runtime.weights import install_weight_packages
 from tiiny_example.common.sampler import Sampler
-from tiiny_example.common.session import (
-    CraftSession,
-    install_weight_packages,
-    load_session,
-)
-from tiiny_example.llm.special_tokenizers.tokenizer_utils import build_tokenizer_from_dir
+from tiiny_example.common.tokenizers.tokenizer_utils import build_tokenizer_from_dir
 
 
 logger = get_logger(__name__)
@@ -190,12 +188,15 @@ class _VisionBucket:
     session: Any
 
 
-class MiniCPMOcrModel:
+class MiniCPMOcrModel(SessionOwner):
     """Execute exported Craft/ONNX MiniCPM-OCR packages."""
 
     def __init__(self, model_dir: str | Path, weight_manager: Any | None = None) -> None:
+        with self.loading_sessions(weight_manager):
+            self._load_package(model_dir)
+
+    def _load_package(self, model_dir: str | Path) -> None:
         t0 = time.perf_counter()
-        import tiiny_runtime
         self.model_dir = Path(model_dir).expanduser().resolve()
         self.config = config = json.loads((self.model_dir / "config.json").read_text(encoding="utf-8"))
         self.context_length = int(config["context_length"])
@@ -219,28 +220,43 @@ class MiniCPMOcrModel:
             load_file(str(self.model_dir / config["token_embedding_path"]))["weight"].to(torch.float16).contiguous()
         )
 
-        self.weight_manager = tiiny_runtime.WeightManager(0) if weight_manager is None else weight_manager
         install_weight_packages(config, self.model_dir, self.weight_manager)
 
         prefill_ports = self.model_dir / config["prefill_ports_path"] if config.get("prefill_ports_path") else None
         decode_ports = self.model_dir / config["decode_ports_path"] if config.get("decode_ports_path") else None
-        self.prefill = load_session(
+        self.prefill = self.open_session(
             self.model_dir / config["prefill_path"],
-            self.weight_manager,
             ports_path=prefill_ports,
         )
-        self.decode = load_session(
+        self.decode = self.open_session(
             self.model_dir / config["decode_path"],
-            self.weight_manager,
             ports_path=decode_ports,
             dummy_all_caches=True,
         )
+        self._cache_names: list[str] = []
+        self._state_names: list[str] = []
         if isinstance(self.prefill, CraftSession) and isinstance(self.decode, CraftSession):
             self.prefill.bind_shared_caches(self.decode)
         else:
-            for name in self.prefill.input_names:
-                if name.startswith("past_") or "cache_input" in name:
-                    self.decode.set_runtime_input(name, self.prefill.model.get_dev_input(name))
+            self._cache_names = [
+                name for name in self.prefill.input_names if name.startswith("past_") or "cache_input" in name
+            ]
+            self._state_names = [
+                name
+                for name in self._cache_names
+                if name.startswith(("past_conv_cache_", "past_recurrent_state_"))
+            ]
+            for sess in (self.prefill, self.decode):
+                pairs = {}
+                for name in self._state_names:
+                    out_name = name.replace("past_conv_cache_", "conv_cache_out_").replace(
+                        "past_recurrent_state_", "recurrent_state_out_"
+                    )
+                    if sess.has_output(out_name):
+                        pairs[name] = out_name
+                if pairs:
+                    sess.configure_state(pairs)
+            self.prefill.share_caches(self.decode, self._cache_names)
 
         self.pos_ndim_prefill = len(self.prefill.input_shape("position_ids"))
         self.pos_ndim_decode = len(self.decode.input_shape("position_ids"))
@@ -248,9 +264,8 @@ class MiniCPMOcrModel:
         buckets: list[_VisionBucket] = []
         for entry in config["models"]:
             vports = self.model_dir / entry["vision_ports_path"] if entry.get("vision_ports_path") else None
-            vsession = load_session(
+            vsession = self.open_session(
                 self.model_dir / entry["hmm_vision_path"],
-                self.weight_manager,
                 ports_path=vports,
             )
             buckets.append(
@@ -311,22 +326,16 @@ class MiniCPMOcrModel:
         pos = torch.arange(past_len, past_len + seq_len, dtype=torch.int32)
         if pos_ndim == 2:
             pos = pos.unsqueeze(0)
-        linear_mask = np.zeros((1, seq_len), dtype=np.float16)
+        linear_mask = torch.zeros((1, seq_len), dtype=torch.float16)
         linear_mask[:, :valid_len] = 1.0
         inputs = [
             embeds.to(torch.float16),
             pos,
-            np.array([past_len], dtype=np.int32),
-            np.array([valid_len], dtype=np.int32),
+            torch.tensor([past_len], dtype=torch.int32),
+            torch.tensor([valid_len], dtype=torch.int32),
             linear_mask,
         ]
-        if isinstance(session, CraftSession):
-            for logical_name, value in zip(session.port_map.positional_inputs, inputs):
-                session.set_input(logical_name, value)
-            session.model.run()
-            session.model.sync()
-            return session.output("logits")
-        return session.forward(inputs)[0]
+        return session.forward(inputs, outputs=("logits",))[0]
 
     @torch.inference_mode()
     def generate(
@@ -394,6 +403,10 @@ class MiniCPMOcrModel:
         if isinstance(self.prefill, CraftSession):
             self.prefill.reset_caches()
             self.prefill.bind_shared_caches(self.decode)
+        else:
+            for name in self._state_names:
+                self.prefill.zero_input(name)
+            self.prefill.share_caches(self.decode, self._cache_names)
 
         prefill_start = time.perf_counter()
         logits = None

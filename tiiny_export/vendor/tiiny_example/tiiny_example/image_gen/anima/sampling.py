@@ -1,6 +1,5 @@
 import numpy as np
 import torch
-from scipy.stats import beta
 
 
 class AnimaSampler:
@@ -20,6 +19,8 @@ class AnimaSampler:
         count, shift, base = self.count, self.shift, self.base
         kind = self.kind
         if kind == "beta":
+            from scipy.stats import beta
+
             positions = 1 - np.linspace(0, 1, steps, endpoint=False)
             indexes = np.rint(beta.ppf(positions, self.beta_alpha, self.beta_beta) * (count - 1))
             indexes = np.unique(indexes.astype(np.int64))[::-1].copy()

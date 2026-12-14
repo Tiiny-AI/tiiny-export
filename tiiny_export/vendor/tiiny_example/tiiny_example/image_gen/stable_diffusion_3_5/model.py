@@ -10,7 +10,7 @@ from tiiny_example.common.logging import get_logger
 
 from ..common.graph import Graph, TokenBucket, select_bucket
 from ..common.tensors import frequency, key_mask, pad_tokens, unpatchify
-from ..common.text import load_embedding, load_scheduler
+from ..common.text import load_embedding
 from ..common.vae import TiledVAE
 
 
@@ -34,15 +34,12 @@ class PromptEncoder:
             max_length=self.sequence_length,
             return_tensors="pt",
         ).input_ids
-        graph = self.graph.load()
-        try:
+        with self.graph as graph:
             embeds = F.embedding(ids, self.embedding).float()
             if self.pooled:
                 pool_mask = F.one_hot(ids.argmax(dim=-1), num_classes=self.sequence_length).unsqueeze(-1)
                 return graph(embeds, pool_mask)
             return graph(embeds)
-        finally:
-            graph.close()
 
 
 class StableDiffusion35Model:
@@ -99,7 +96,10 @@ class StableDiffusion35Model:
             weights["vae"],
             scale=cfg["vae"]["scale_factor"],
         )
-        self.scheduler = load_scheduler(root / "scheduler/scheduler_config.json")
+        from diffusers import FlowMatchEulerDiscreteScheduler
+
+        sched_cfg = json.loads((root / "scheduler/scheduler_config.json").read_text())
+        self.scheduler = FlowMatchEulerDiscreteScheduler.from_config(sched_cfg.get("schedule", sched_cfg))
         logger.info("Loaded %s from %s in %.2fs", self.__class__.__name__, root, time.perf_counter() - started)
 
     def condition(self, prompt):
@@ -133,7 +133,6 @@ class StableDiffusion35Model:
         bucket = select_bucket(self.transformer_buckets, width // 16 * (height // 16))
         positive = self.condition(prompt)
         negative = self.condition(negative_prompt) if guidance != 1 else None
-        dit = bucket.graph.load()
         h, w = height // 16, width // 16
         count = h * w
         channels = self.latent_channels
@@ -185,7 +184,7 @@ class StableDiffusion35Model:
                 )[0]
             return unpatchify(pred[:, :count], h * 2, w * 2, channels)
 
-        try:
+        with bucket.graph as dit:
             for i, t in enumerate(scheduler.timesteps):
                 pred = predict(positive, t)
                 if negative is not None:
@@ -193,8 +192,6 @@ class StableDiffusion35Model:
                     pred = uncond + guidance * (pred - uncond)
                 latents = scheduler.step(pred, t, latents, return_dict=False)[0]
                 logger.info("Denoise %d/%d", i + 1, steps)
-        finally:
-            dit.close()
         # The decoder dit already performs latent scaling and shifting.
         image = self.vae.decode(latents)
         logger.info("Generated %dx%d image in %.2fs", image.width, image.height, time.perf_counter() - started)

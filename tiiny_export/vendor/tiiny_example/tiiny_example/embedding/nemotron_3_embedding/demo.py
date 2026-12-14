@@ -25,11 +25,11 @@ def main() -> None:
         Nemotron3EmbeddingModel,
     )
 
-    model = Nemotron3EmbeddingModel(args.model_dir)
-    t0 = time.perf_counter()
-    queries = model.encode(args.query, mode="query")
-    documents = model.encode(args.document)
-    similarity = model.similarity(queries, documents)
+    with Nemotron3EmbeddingModel(args.model_dir) as model:
+        t0 = time.perf_counter()
+        queries = model.encode(args.query, mode="query")
+        documents = model.encode(args.document)
+        similarity = model.similarity(queries, documents)
     elapsed = time.perf_counter() - t0
 
     print(

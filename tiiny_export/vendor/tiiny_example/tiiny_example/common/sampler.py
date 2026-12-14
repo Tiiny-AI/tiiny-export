@@ -1,11 +1,6 @@
 import torch
 from transformers import RepetitionPenaltyLogitsProcessor, TemperatureLogitsWarper, TopKLogitsWarper, TopPLogitsWarper
 
-from .logging import get_logger
-
-
-logger = get_logger(__name__)
-
 
 class Sampler:
     def __init__(
@@ -23,22 +18,18 @@ class Sampler:
         self.generated_ids: list[int] = []
 
         self._warpers = []
-        if temperature != 1.0:
+        if temperature not in (0.0, 1.0):
             self._warpers.append(TemperatureLogitsWarper(temperature))
-        if top_k > 0:
+        if temperature > 0 and top_k > 0:
             self._warpers.append(TopKLogitsWarper(top_k))
-        if top_p < 1.0:
+        if temperature > 0 and top_p < 1.0:
             self._warpers.append(TopPLogitsWarper(top_p))
 
         self._penalty = None
         if repetition_penalty != 1.0:
             self._penalty = RepetitionPenaltyLogitsProcessor(repetition_penalty)
 
-        logger.warning(
-            "This sampler is a simple implementation for demonstration, it may not be efficient for inference."
-        )
-
-    def reset(self):
+    def reset(self) -> None:
         self.generated_ids.clear()
 
     def __call__(self, logits: torch.Tensor, input_ids: torch.Tensor | None = None) -> torch.Tensor:

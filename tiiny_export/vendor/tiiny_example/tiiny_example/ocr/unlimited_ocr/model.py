@@ -14,16 +14,14 @@ from safetensors.torch import load_file
 from tqdm import tqdm
 from transformers import PreTrainedTokenizerFast
 
-from tiiny_example.common import Sampler
 from tiiny_example.common.logging import get_logger
 from tiiny_example.common.onnx_session import create_optimized_session
-from tiiny_example.common.session import (
-    CraftSession,
-    HmSession,
-    install_weight_packages,
-    load_session,
-)
-from tiiny_example.llm.special_tokenizers.tokenizer_utils import build_tokenizer_from_dir
+from tiiny_example.common.runtime.craft import CraftSession
+from tiiny_example.common.runtime.resources import SessionOwner
+from tiiny_example.common.runtime.session import HmSession
+from tiiny_example.common.runtime.weights import install_weight_packages
+from tiiny_example.common.sampler import Sampler
+from tiiny_example.common.tokenizers.tokenizer_utils import build_tokenizer_from_dir
 from tiiny_example.ocr.unlimited_ocr.image_processor import (
     fit_single_view,
     load_image,
@@ -223,7 +221,7 @@ def build_tokenizer(tokenizer_dir: str):
     return build_tokenizer_from_dir(tokenizer_dir)
 
 
-class UnlimitedOCRModel:
+class UnlimitedOCRModel(SessionOwner):
     image_token = "<image>"
     image_token_id = 128815
     stop_str = "<｜end▁of▁sentence｜>"
@@ -235,8 +233,11 @@ class UnlimitedOCRModel:
     downsample_ratio = 4
 
     def __init__(self, model_dir: str | Path, weight_manager=None) -> None:
+        with self.loading_sessions(weight_manager):
+            self._load_package(model_dir)
+
+    def _load_package(self, model_dir: str | Path) -> None:
         t0 = time.perf_counter()
-        import tiiny_runtime
         self.model_dir = Path(model_dir).expanduser().resolve()
         config_path = self.model_dir / "config.json"
         with config_path.open("r", encoding="utf-8") as config_file:
@@ -248,7 +249,6 @@ class UnlimitedOCRModel:
             self.hidden_size = config["hidden_size"]
             self.sliding_window = config["sliding_window"]
 
-        self.weight_manager = tiiny_runtime.WeightManager(0) if weight_manager is None else weight_manager
         install_weight_packages(config, self.model_dir, self.weight_manager)
 
         prefill_path = self.model_dir / config["prefill_path"]
@@ -257,29 +257,24 @@ class UnlimitedOCRModel:
         decode_ports = self.model_dir / config["decode_ports_path"] if config.get("decode_ports_path") else None
 
         logger.info("Load prefill model")
-        self.prefill = load_session(prefill_path, self.weight_manager, ports_path=prefill_ports)
+        self.prefill = self.open_session(prefill_path, ports_path=prefill_ports)
         self._is_craft = isinstance(self.prefill, CraftSession)
 
         logger.info("Load decode model")
         if self._is_craft:
-            self.decode = load_session(
+            self.decode = self.open_session(
                 decode_path,
-                self.weight_manager,
                 ports_path=decode_ports,
                 dummy_all_caches=True,
             )
             self.prefill.bind_shared_caches(self.decode)
         else:
-            option2 = tiiny_runtime.Option(self.weight_manager)
             dummy_tensor_names = [f"model_layers_{i}_self_attn_kcache_input" for i in range(self.num_layers)] + [
                 f"model_layers_{i}_self_attn_vcache_input" for i in range(self.num_layers)
             ]
-            option2.set_dummy_tensors(dummy_tensor_names)
-            self.decode = HmSession(tiiny_runtime.load(str(decode_path), option=option2))
+            self.decode = self.open_session(decode_path, dummy_inputs=dummy_tensor_names)
 
-            for tensor_name in dummy_tensor_names:
-                prefill_cache = self.prefill.model.get_dev_input(tensor_name)
-                self.decode.model.set_input(tensor_name, prefill_cache)
+            self.prefill.share_caches(self.decode, dummy_tensor_names)
 
         rope_cfg = config.get("rope") if isinstance(config.get("rope"), dict) else None
         self._uses_runtime_rope = bool(
@@ -488,7 +483,7 @@ class UnlimitedOCRModel:
         prefix_length: Optional[int] = None,
     ):
         if shape is None:
-            return np.ones((1, seq_len), dtype=np.float16)
+            return torch.ones((1, seq_len), dtype=torch.float16)
 
         if len(shape) == 4:
             mask_seq_len = shape[-2]
@@ -496,7 +491,7 @@ class UnlimitedOCRModel:
             return self.create_sliding_attention_mask(mask_seq_len, valid_length, key_length, prefix_length)
 
         if len(shape) == 2:
-            return np.ones(shape, dtype=np.float16)
+            return torch.ones(shape, dtype=torch.float16)
 
         raise ValueError(f"Unsupported attention mask shape: {shape}")
 
@@ -858,8 +853,8 @@ class UnlimitedOCRModel:
             )
             forward_inputs = [
                 prefill_input_embeds,
-                np.array([valid_pos], dtype=np.int32),
-                np.array([current_length_val], dtype=np.int32),
+                torch.tensor([valid_pos], dtype=torch.int32),
+                torch.tensor([current_length_val], dtype=torch.int32),
                 attention_mask,
             ]
             if self._uses_runtime_rope:
@@ -878,8 +873,8 @@ class UnlimitedOCRModel:
 
         forward_inputs = [
             decode_input_embeds,
-            np.array([current_length], dtype=np.int32),
-            np.array([1], dtype=np.int32),
+            torch.tensor([current_length], dtype=torch.int32),
+            torch.tensor([1], dtype=torch.int32),
             attention_mask,
         ]
         if self._uses_runtime_rope:

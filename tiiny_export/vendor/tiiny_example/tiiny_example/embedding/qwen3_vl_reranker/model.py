@@ -8,6 +8,7 @@ from pathlib import Path
 import torch
 
 from tiiny_example.common.logging import get_logger
+from tiiny_example.common.runtime.resources import Closeable
 from tiiny_example.embedding.common.vision_model import Qwen3VLTextEncoderModel
 
 
@@ -19,7 +20,7 @@ SYSTEM = (
 )
 
 
-class Qwen3VLRerankerModel:
+class Qwen3VLRerankerModel(Closeable):
     """Build the judge prompt over text and images, then read the yes/no logits."""
 
     def __init__(self, model_dir: str | Path, weight_manager=None) -> None:
@@ -56,3 +57,6 @@ class Qwen3VLRerankerModel:
         logits = self.encoder.forward(encoded, info)
         order = self.encoder.config["score_token_order"]
         return logits[[order.index("yes"), order.index("no")]].softmax(dim=-1)[0]
+
+    def close(self) -> None:
+        self.encoder.close()

@@ -16,12 +16,10 @@ from safetensors.torch import load_file
 from transformers import AutoTokenizer
 
 from tiiny_example.common.logging import get_logger
+from tiiny_example.common.runtime.craft import CraftSession
+from tiiny_example.common.runtime.resources import SessionOwner
+from tiiny_example.common.runtime.weights import install_weight_packages
 from tiiny_example.common.sampler import Sampler
-from tiiny_example.common.session import (
-    CraftSession,
-    install_weight_packages,
-    load_session,
-)
 
 
 logger = get_logger(__name__)
@@ -42,7 +40,7 @@ def load_image_rgb(image_path: str | Path) -> Image.Image:
     return image.convert("RGB")
 
 
-def preprocess_image(image: Image.Image, image_size: int = 2048, fill: int = 127) -> np.ndarray:
+def preprocess_image(image: Image.Image, image_size: int = 2048, fill: int = 127) -> torch.Tensor:
     """Resize with aspect ratio preserved, center-pad with RGB(fill), and normalize to [1, 3, H, W] FP16."""
     width, height = image.size
     scale = min(image_size / width, image_size / height)
@@ -56,7 +54,7 @@ def preprocess_image(image: Image.Image, image_size: int = 2048, fill: int = 127
     arr = np.asarray(canvas, dtype=np.float32)
     arr = (arr / 255.0 - 0.5) / 0.5
     arr = np.transpose(arr, (2, 0, 1))[None, ...]
-    return np.ascontiguousarray(arr, dtype=np.float16)
+    return torch.from_numpy(arr).half().contiguous()
 
 
 def pack_vision_embeddings(
@@ -92,32 +90,32 @@ def extract_svg(text: str) -> str:
     return match.group(0) if match else ""
 
 
-class UnlimitedSVGModel:
+class UnlimitedSVGModel(SessionOwner):
     """Load an exported Unlimited-SVG Craft package and run image-to-SVG generation."""
 
     def __init__(self, model_dir: str | Path, weight_manager=None) -> None:
+        with self.loading_sessions(weight_manager):
+            self._load_package(model_dir)
+
+    def _load_package(self, model_dir: str | Path) -> None:
         t0 = time.perf_counter()
-        import tiiny_runtime
         self.model_dir = Path(model_dir).expanduser().resolve()
         model_dir = self.model_dir
         self.config = config = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))
         self.context_length = int(config["context_length"])
         self.hidden_size = int(config["hidden_size"])
-        self.weight_manager = weight_manager if weight_manager is not None else tiiny_runtime.WeightManager(0)
         install_weight_packages(config, model_dir, self.weight_manager)
 
         vision_cfg = config["vision"]
         self.vision_profiles: dict[int, tuple[CraftSession, CraftSession]] = {}
         for profile in vision_cfg["profiles"]:
             size = int(profile["image_size"])
-            sam = load_session(
+            sam = self.open_session(
                 model_dir / profile["sam_hmm_path"],
-                self.weight_manager,
                 ports_path=model_dir / profile["sam_ports_path"],
             )
-            clip = load_session(
+            clip = self.open_session(
                 model_dir / profile["clip_hmm_path"],
-                self.weight_manager,
                 ports_path=model_dir / profile["clip_ports_path"],
             )
             self.vision_profiles[size] = (sam, clip)
@@ -130,15 +128,13 @@ class UnlimitedSVGModel:
 
         prefill_ports = model_dir / config["prefill_ports_path"]
         decode_ports = model_dir / config["decode_ports_path"]
-        self.prefill = load_session(
+        self.prefill = self.open_session(
             model_dir / config["prefill_path"],
-            self.weight_manager,
             ports_path=prefill_ports,
         )
         self.prefill_length = self.prefill.get_input_shape(0)[1]
-        self.decode = load_session(
+        self.decode = self.open_session(
             model_dir / config["decode_path"],
-            self.weight_manager,
             ports_path=decode_ports,
             dummy_all_caches=True,
         )
@@ -163,7 +159,7 @@ class UnlimitedSVGModel:
         pixel_values = preprocess_image(image, image_size=size)
         sam_features = sam.forward([pixel_values])[0]
         clip_features = clip.forward([sam_features])[0]
-        feats_t = torch.from_numpy(np.asarray(clip_features))
+        feats_t = clip_features
         return pack_vision_embeddings(feats_t, self.image_newline, self.view_separator)
 
     def _build_prompt_embeddings(self, prompt: str, vision_embeds: torch.Tensor) -> torch.Tensor:
@@ -225,8 +221,8 @@ class UnlimitedSVGModel:
             logits = self.prefill.forward(
                 [
                     chunk,
-                    np.array([past_length], dtype=np.int32),
-                    np.array([current_length], dtype=np.int32),
+                    torch.tensor([past_length], dtype=torch.int32),
+                    torch.tensor([current_length], dtype=torch.int32),
                 ]
             )[0]
         prefill_seconds = time.perf_counter() - prefill_start
@@ -234,7 +230,7 @@ class UnlimitedSVGModel:
         sampler = Sampler(temperature=temperature, top_k=top_k, top_p=top_p) if temperature > 0.0 else None
 
         def _pick_token(raw_logits) -> int:
-            vec = torch.from_numpy(np.asarray(raw_logits)).reshape(-1)
+            vec = raw_logits.reshape(-1)
             if sampler is not None:
                 return int(sampler.sample(vec.unsqueeze(0)))
             return int(torch.argmax(vec).item())
@@ -251,8 +247,8 @@ class UnlimitedSVGModel:
             logits = self.decode.forward(
                 [
                     token_embed,
-                    np.array([input_length + len(generated) - 1], dtype=np.int32),
-                    np.array([1], dtype=np.int32),
+                    torch.tensor([input_length + len(generated) - 1], dtype=torch.int32),
+                    torch.tensor([1], dtype=torch.int32),
                 ]
             )[0]
             decode_steps += 1

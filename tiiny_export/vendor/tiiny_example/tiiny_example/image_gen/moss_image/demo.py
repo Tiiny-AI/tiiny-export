@@ -70,20 +70,20 @@ def main():
     torch.set_num_threads(args.threads)
     from .model import MOSSImageModel
 
-    model = MOSSImageModel(args.model_dir)
-    initial = np.load(args.initial_latents) if args.initial_latents else None
-    started = time.perf_counter()
-    image, _ = model.generate(
-        args.prompt,
-        negative_prompt=args.negative_prompt,
-        steps=args.steps,
-        guidance_scale=args.guidance_scale,
-        seed=args.seed,
-        initial_latents=initial,
-        width=width,
-        height=height,
-        vae_tile_size=vae_tile_size,
-    )
+    with MOSSImageModel(args.model_dir) as model:
+        initial = np.load(args.initial_latents) if args.initial_latents else None
+        started = time.perf_counter()
+        image, _ = model.generate(
+            args.prompt,
+            negative_prompt=args.negative_prompt,
+            steps=args.steps,
+            guidance_scale=args.guidance_scale,
+            seed=args.seed,
+            initial_latents=initial,
+            width=width,
+            height=height,
+            vae_tile_size=vae_tile_size,
+        )
     elapsed = time.perf_counter() - started
     output = args.output_dir / "generated.png"
     image.save(output)

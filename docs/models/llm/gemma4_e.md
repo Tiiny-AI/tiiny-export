@@ -26,6 +26,8 @@ tiiny-export --model-type gemma4_e2b --model-dir /models/gemma-4-E2B-it
 
 ## Notes and Limitations
 
+- Prefill and decode accept `hidden`, `valid`, `current`, `attention_mask` and `per_layer_embeddings`. Both graphs return `logits`.
+
 - Vision uses 8-bit `ssfp`, independent of `--int8`, and does not consume `--quant-groups`. Text defaults to 4-bit `ssfp` (`--int8` selects 8-bit); Craft text quant groups are `attention` and `ffn`.
 - Text sliding-window size is 512 and cache capacity is 65536; runtime must allocate caches using `num_kv_caches`.
 - Packaging requires `vision_encoder`, both `llm` buckets and both embedding lookup assets.

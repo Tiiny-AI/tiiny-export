@@ -59,7 +59,6 @@ class TiledVAE:
         tile = (
             min(fitting, key=lambda t: t.width * t.height) if fitting else max(tiles, key=lambda t: t.width * t.height)
         )
-        graph = tile.graph.load()
         scale = self.scale
         width, height = image.size
         if width % scale or height % scale:
@@ -71,7 +70,7 @@ class TiledVAE:
         channels = tile.channels
         canvas, total = torch.zeros(1, channels, lh, lw), torch.zeros(1, 1, lh, lw)
         ys, xs = tile_starts(lh, th, overlap), tile_starts(lw, tw, overlap)
-        try:
+        with tile.graph as graph:
             for row, y in enumerate(ys):
                 for col, x in enumerate(xs):
                     h, w = min(th, lh - y), min(tw, lw - x)
@@ -87,14 +86,11 @@ class TiledVAE:
                     weight = tile_weight(ys, xs, row, col, th, tw, h, w)
                     canvas[..., y : y + h, x : x + w] += latent * weight
                     total[..., y : y + h, x : x + w] += weight
-        finally:
-            graph.close()
         return canvas / total
 
     def decode(self, latents):
         tiles = self.decoder_tiles
         tile = max(tiles, key=lambda t: t.width * t.height)
-        graph = tile.graph.load()
         scale = self.scale
         th, tw = tile.height // scale, tile.width // scale
         overlap = tile.overlap
@@ -103,7 +99,7 @@ class TiledVAE:
         canvas = torch.zeros(1, channels, height * scale, width * scale)
         total = torch.zeros(1, 1, height * scale, width * scale)
         ys, xs = tile_starts(height, th, overlap), tile_starts(width, tw, overlap)
-        try:
+        with tile.graph as graph:
             for row, y in enumerate(ys):
                 for col, x in enumerate(xs):
                     h, w = min(th, height - y), min(tw, width - x)
@@ -115,6 +111,4 @@ class TiledVAE:
                     weight = tile_weight(ys, xs, row, col, th, tw, h, w, scale)
                     canvas[..., y * scale : (y + h) * scale, x * scale : (x + w) * scale] += rgb * weight
                     total[..., y * scale : (y + h) * scale, x * scale : (x + w) * scale] += weight
-        finally:
-            graph.close()
         return to_image(canvas / total)

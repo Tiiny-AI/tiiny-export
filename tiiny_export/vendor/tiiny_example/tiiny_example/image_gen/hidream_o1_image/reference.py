@@ -10,7 +10,7 @@ from PIL import Image, ImageOps
 from safetensors.torch import load_file
 from transformers import AutoProcessor
 
-from tiiny_example.llm.qwen3_vl.rope import get_mrope_position_ids
+from tiiny_example.architectures.qwen3_vl.rope import get_mrope_position_ids
 
 from ..common.graph import Graph
 from ..common.tensors import pad_tokens
@@ -167,8 +167,7 @@ class ReferenceEncoder:
             )
             if visual_outputs is None:
                 projected = F.linear(encoded.pixel_values.float(), self.patch_weight, self.patch_bias)
-                graph = self.vision.load()
-                try:
+                with self.vision as graph:
                     visual_outputs = graph(
                         *vision_inputs(
                             projected,
@@ -178,8 +177,6 @@ class ReferenceEncoder:
                             block_mask=True,
                         )
                     )
-                finally:
-                    graph.close()
             ids = torch.cat([encoded.input_ids, self.suffix], dim=1)
             length, capacity = ids.shape[1] - 1, self.text_capacity
             if length > capacity:

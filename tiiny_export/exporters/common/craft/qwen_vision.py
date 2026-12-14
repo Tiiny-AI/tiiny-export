@@ -493,7 +493,9 @@ class QwenDynamicVisionPipeline(CraftExportPipeline):
         super().__init__(model_dir=model_dir, model_name=model_name)
         self.patch_capacity = int(patch_capacity)
         self.window = window
-        self.bits = 4 if (not int8 and (quant_groups or {}).get("vision") == 4) else 8
+        self.int8 = bool(int8)
+        self.quant_groups = dict(quant_groups) if quant_groups is not None else None
+        self.bits = 4 if (not self.int8 and (self.quant_groups or {}).get("vision") == 4) else 8
         self.expected_num_layers = expected_num_layers
 
     def worker_kwargs(self) -> dict[str, Any]:
@@ -501,7 +503,8 @@ class QwenDynamicVisionPipeline(CraftExportPipeline):
             **super().worker_kwargs(),
             "patch_capacity": self.patch_capacity,
             "window": self.window,
-            "bits": self.bits,
+            "int8": self.int8,
+            "quant_groups": self.quant_groups,
             "expected_num_layers": self.expected_num_layers,
         }
 

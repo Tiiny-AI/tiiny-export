@@ -10,7 +10,9 @@ import torch
 from PIL import Image, ImageOps
 
 from tiiny_example.common.logging import get_logger
-from tiiny_example.common.session import HmSession, install_weight_packages
+from tiiny_example.common.runtime.resources import Closeable
+from tiiny_example.common.runtime.weights import install_weight_packages
+from tiiny_example.image_gen.common.graph import load_graph_session
 
 from .denoiser import Denoiser
 from .preprocessing import (
@@ -24,52 +26,7 @@ from .resolution import decoder_profiles, resolve_image_size
 logger = get_logger(__name__)
 
 
-class HMMSession(HmSession):
-    def __init__(self, path, weight_manager):
-        import tiiny_runtime
-
-        self.path = path
-        super().__init__(tiiny_runtime.load(str(path), option=tiiny_runtime.Option(weight_manager)))
-        self._active_input_names = []
-        self._active_input_info = []
-        for index in range(self.get_num_inputs()):
-            name = self.get_input_name(index)
-            info = self.get_input_info(index)
-            if name == "sdk_scratch":
-                self.zero_input(name)
-            else:
-                self._active_input_names.append(name)
-                self._active_input_info.append(info)
-
-    def run(self, inputs, output_name):
-        requested = list(self.output_names) if output_name is None else [output_name]
-        for name in requested:
-            if name not in self.output_names:
-                raise ValueError(f"{self.path.name}: unknown graph output {name}")
-        for name, info in zip(self._active_input_names, self._active_input_info, strict=True):
-            if name not in inputs:
-                raise ValueError(f"{self.path.name}: missing graph input {name}")
-            value = np.ascontiguousarray(inputs[name], dtype=info.dtype)
-            if value.shape != tuple(info.shape):
-                raise ValueError(f"{self.path.name}: {name} shape {value.shape}, expected {tuple(info.shape)}")
-            self.set_input(name, value)
-        self.model.run()
-        self.sync()
-        # The device can reuse its output buffer on the next call.
-        outputs = {name: self.model.get_output(name).numpy().copy() for name in requested}
-        return outputs if output_name is None else outputs[output_name]
-
-    def close(self) -> None:
-        for method in ("uninstall", "close"):
-            fn = getattr(self.model, method, None)
-            if callable(fn):
-                try:
-                    fn()
-                except Exception:
-                    pass
-
-
-class Flux3KleinModel:
+class Flux3KleinModel(Closeable):
     """An independently bucketed pipeline; one instance per worker."""
 
     def __init__(self, model_dir: str | Path, weight_manager=None) -> None:
@@ -135,11 +92,12 @@ class Flux3KleinModel:
                 self._session(component, path=owner)
             if self.weight_manager is None:
                 import tiiny_runtime
+
                 self.weight_manager = tiiny_runtime.WeightManager(0)
             if not self._weights_installed:
                 install_weight_packages(self.config, self.root, self.weight_manager)
                 self._weights_installed = True
-            self.sessions[key] = HMMSession(path, self.weight_manager)
+            self.sessions[key] = load_graph_session(path, self.weight_manager)
         return self.sessions[key]
 
     def _release_sessions(self, *components: str) -> None:
@@ -165,22 +123,16 @@ class Flux3KleinModel:
     def close(self) -> None:
         self._release_sessions()
         if self.weight_manager is not None and self._owns_weight_manager:
-            fn = getattr(self.weight_manager, "close", None)
-            if callable(fn):
-                try:
-                    fn()
-                except Exception:
-                    pass
+            self.weight_manager.close()
             self.weight_manager = None
             self._weights_installed = False
 
     def _run_split(self, component, bucket, inputs):
-        outputs = self._session(component, path=bucket["hmm_path"]).run(inputs, None)
-        return {name: torch.from_numpy(value) for name, value in outputs.items()}
+        return self._session(component, path=bucket["hmm_path"]).run_named(inputs)
 
     def _run(self, component, inputs, *, path=None):
         output_name = self.config["components"][component]["output_name"]
-        return torch.from_numpy(self._session(component, path=path).run(inputs, output_name))
+        return self._session(component, path=path).run_named(inputs, outputs=(output_name,))[output_name]
 
     def _reference_inputs(self, paths, capacity, resize):
         if bool(paths) != bool(capacity):
@@ -336,11 +288,12 @@ class Flux3KleinModel:
             text_inputs["active_tokens"] = torch.tensor([logical_length], dtype=torch.int32)
             for cache_name in ("key_cache", "value_cache"):
                 if text_session.has_input(cache_name) and cache_name not in text_inputs:
-                    text_inputs[cache_name] = np.zeros(
+                    text_inputs[cache_name] = torch.zeros(
                         text_session.input_shape(cache_name),
                         dtype=text_session.input_dtype(cache_name),
                     )
-        projected = torch.from_numpy(text_session.run(text_inputs, config["components"]["text_encoder"]["output_name"]))
+        output_name = config["components"]["text_encoder"]["output_name"]
+        projected = text_session.run_named(text_inputs, outputs=(output_name,))[output_name]
         if projected.shape != (1, config["text_capacity"], 3072):
             raise ValueError("Text backend output must have shape [1, capacity, 3072]")
         projected = projected[:, :logical_length].cpu().half().contiguous()

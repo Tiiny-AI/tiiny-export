@@ -71,29 +71,29 @@ def main() -> None:
         repetition_penalty=args.repetition_penalty,
     )
 
-    model = Qwen3VLModel(args.model_dir)
-    with Image.open(args.image_path) as image:
-        rgb_image = image.convert("RGB")
-    messages = [
-        {
-            "role": "user",
-            "content": [
-                {"type": "image", "image": rgb_image},
-                {"type": "text", "text": args.prompt},
-            ],
-        }
-    ]
+    with Qwen3VLModel(args.model_dir) as model:
+        with Image.open(args.image_path) as image:
+            rgb_image = image.convert("RGB")
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image", "image": rgb_image},
+                    {"type": "text", "text": args.prompt},
+                ],
+            }
+        ]
 
-    t0 = time.perf_counter()
-    if args.output:
-        text = model.chat(messages, max_out_len=args.max_new_tokens, sampler=sampler, stream_callback=None)
-        out_path = Path(args.output)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(text, encoding="utf-8")
-        logger.info("Saved output to %s", out_path)
-    else:
-        model.chat(messages, max_out_len=args.max_new_tokens, sampler=sampler)
-        print()
+        t0 = time.perf_counter()
+        if args.output:
+            text, _ = model.chat(messages, max_new_tokens=args.max_new_tokens, sampler=sampler, stream_callback=None)
+            out_path = Path(args.output)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(text, encoding="utf-8")
+            logger.info("Saved output to %s", out_path)
+        else:
+            model.chat(messages, max_out_len=args.max_new_tokens, sampler=sampler)
+            print()
     logger.info("Completed inference in %.2fs", time.perf_counter() - t0)
 
 

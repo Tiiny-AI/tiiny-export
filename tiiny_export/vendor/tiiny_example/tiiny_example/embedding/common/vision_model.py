@@ -7,30 +7,23 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-import numpy as np
 import torch
 import torch.nn.functional as F
 from safetensors.torch import load_file
 from transformers import AutoProcessor
 
-from tiiny_example.common.logging import get_logger
-from tiiny_example.common.session import (
-    CraftSession,
-    install_weight_packages,
-    load_session,
-)
-from tiiny_example.common.vision import (
-    build_dynamic_qwen_vision_inputs,
-    is_dynamic_vision_config,
-    resolve_qwen_vision_head_dims,
-    run_dynamic_vision,
-)
-from tiiny_example.llm.qwen3_vl.image_processor import ImageBucket
-from tiiny_example.llm.qwen3_vl.rope import (
+from tiiny_example.architectures.qwen3_vl.dynamic import build_dynamic_qwen_vision_inputs, resolve_qwen_vision_head_dims
+from tiiny_example.architectures.qwen3_vl.image_processor import ImageBucket
+from tiiny_example.architectures.qwen3_vl.rope import (
     find_image_token_spans,
     get_mrope_position_ids,
 )
-from tiiny_example.llm.qwen3_vl.vision_inputs import build_vision_inputs
+from tiiny_example.architectures.qwen3_vl.vision_inputs import build_vision_inputs
+from tiiny_example.common.dynamic_vision import is_dynamic_vision_config, run_dynamic_vision
+from tiiny_example.common.logging import get_logger
+from tiiny_example.common.runtime.craft import CraftSession
+from tiiny_example.common.runtime.resources import SessionOwner
+from tiiny_example.common.runtime.weights import install_weight_packages
 
 
 logger = get_logger(__name__)
@@ -66,12 +59,15 @@ def build_packed_vision_inputs(pixels, grid, info):
     return values
 
 
-class Qwen3VLTextEncoderModel:
+class Qwen3VLTextEncoderModel(SessionOwner):
     """Run the vision buckets, merge image features, then run the chunked text graph."""
 
     def __init__(self, model_dir: str | Path, weight_manager=None) -> None:
+        with self.loading_sessions(weight_manager):
+            self._load_package(model_dir)
+
+    def _load_package(self, model_dir: str | Path) -> None:
         t0 = time.perf_counter()
-        import tiiny_runtime
 
         self.model_dir = Path(model_dir).expanduser().resolve()
         self.config = json.loads((self.model_dir / "config.json").read_text())
@@ -83,14 +79,12 @@ class Qwen3VLTextEncoderModel:
             .to(torch.float16)
             .contiguous()
         )
-        self.weight_manager = weight_manager if weight_manager is not None else tiiny_runtime.WeightManager(0)
         install_weight_packages(self.config, self.model_dir, self.weight_manager)
         llm_ports = (
             self.model_dir / self.config["prefill_ports_path"] if self.config.get("prefill_ports_path") else None
         )
-        self.model = load_session(
+        self.model = self.open_session(
             self.model_dir / self.config["hmm_llm_path"],
-            self.weight_manager,
             ports_path=llm_ports,
         )
         self.chunk_length = self.model.get_input_shape(0)[1]
@@ -105,9 +99,8 @@ class Qwen3VLTextEncoderModel:
                 if self.dynamic_vision_config.get("ports_path")
                 else None
             )
-            self.dynamic_vision_session = load_session(
+            self.dynamic_vision_session = self.open_session(
                 self.model_dir / self.dynamic_vision_config["hmm_vision_path"],
-                self.weight_manager,
                 ports_path=dyn_ports,
             )
         else:
@@ -116,9 +109,8 @@ class Qwen3VLTextEncoderModel:
             for info in self.config["models"]:
                 path = info["hmm_vision_path"]
                 if path not in self.vision:
-                    self.vision[path] = load_session(
+                    self.vision[path] = self.open_session(
                         self.model_dir / path,
-                        self.weight_manager,
                     )
         logger.info("Loaded %s from %s in %.2fs", type(self).__name__, self.model_dir, time.perf_counter() - t0)
 
@@ -226,8 +218,8 @@ class Qwen3VLTextEncoderModel:
                 [
                     F.pad(embeddings[:, window], (0, 0, 0, pad)),
                     *positions[:, 0, past_length : past_length + self.chunk_length],
-                    np.array([past_length], dtype=np.int32),
-                    np.array([current_length], dtype=np.int32),
+                    torch.tensor([past_length], dtype=torch.int32),
+                    torch.tensor([current_length], dtype=torch.int32),
                     *(F.pad(layer[:, window], (0, 0, 0, pad)) for layer in deepstack),
                 ]
             )[0]

@@ -11,8 +11,9 @@ import torch.nn.functional as F
 from safetensors.torch import load_file
 
 from tiiny_example.common.logging import get_logger
-from tiiny_example.common.session import install_weight_packages, load_session
-from tiiny_example.llm.special_tokenizers.tokenizer_utils import (
+from tiiny_example.common.runtime.resources import SessionOwner
+from tiiny_example.common.runtime.weights import install_weight_packages
+from tiiny_example.common.tokenizers.tokenizer_utils import (
     build_tokenizer_from_dir,
 )
 
@@ -20,12 +21,15 @@ from tiiny_example.llm.special_tokenizers.tokenizer_utils import (
 logger = get_logger(__name__)
 
 
-class Nemotron3EmbeddingModel:
+class Nemotron3EmbeddingModel(SessionOwner):
     """Pick one whole-sequence bucket per request and mean-pool its graph output."""
 
     def __init__(self, model_dir: str | Path, weight_manager=None) -> None:
+        with self.loading_sessions(weight_manager):
+            self._load_package(model_dir)
+
+    def _load_package(self, model_dir: str | Path) -> None:
         t0 = time.perf_counter()
-        import tiiny_runtime
 
         self.model_dir = Path(model_dir).expanduser().resolve()
         self.config = json.loads((self.model_dir / "config.json").read_text())
@@ -36,14 +40,12 @@ class Nemotron3EmbeddingModel:
             .to(torch.float16)
             .contiguous()
         )
-        self.weight_manager = weight_manager if weight_manager is not None else tiiny_runtime.WeightManager(0)
         install_weight_packages(self.config, self.model_dir, self.weight_manager)
         ports_map = self.config.get("hmm_ports_paths") or {}
         # Stripped larger buckets reuse the weights of the first one, so load ascending.
         self.sessions = {
-            length: load_session(
+            length: self.open_session(
                 self.model_dir / self.config["hmm_model_paths"][str(length)],
-                self.weight_manager,
                 ports_path=(self.model_dir / ports_map[str(length)]) if str(length) in ports_map else None,
             )
             for length in self.lengths

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import torch
 
-from .image_processor import ImageBucket, LogicalImage
+from tiiny_example.architectures.qwen3_vl.image_processor import ImageBucket, LogicalImage
 
 
 @dataclass(frozen=True)

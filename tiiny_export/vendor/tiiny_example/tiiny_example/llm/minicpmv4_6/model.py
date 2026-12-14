@@ -7,37 +7,32 @@ import time
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import torch
 import torch.nn.functional as F
 from safetensors.torch import load_file
 from transformers import AutoProcessor, PreTrainedTokenizerBase
 
+from tiiny_example.architectures.siglip import build_dynamic_siglip_vision_inputs, patchify_siglip_tile
+from tiiny_example.common.dynamic_vision import is_dynamic_vision_config, run_dynamic_vision
 from tiiny_example.common.logging import get_logger
-from tiiny_example.common.sampler import Sampler
-from tiiny_example.common.session import (
-    CraftSession,
-    install_weight_packages,
-    load_session,
-)
-from tiiny_example.common.vision import (
-    build_dynamic_siglip_vision_inputs,
-    is_dynamic_vision_config,
-    patchify_siglip_tile,
-    run_dynamic_vision,
-)
-from tiiny_example.llm.special_tokenizers.tokenizer_utils import build_tokenizer_from_dir
+from tiiny_example.common.runtime.resources import SessionOwner
+from tiiny_example.common.runtime.weights import install_weight_packages
+from tiiny_example.common.tokenizers.tokenizer_utils import build_tokenizer_from_dir
+from tiiny_example.llm.common.generation import GenerationConfig, generate_tokens
 
 
 logger = get_logger(__name__)
 
 
-class MiniCPMV4_6Model:
+class MiniCPMV4_6Model(SessionOwner):
     """Run MiniCPM-V 4.6 prefill/decode graphs and single-bucket dynamic SigLIP ViT."""
 
     def __init__(self, model_dir: str | Path, weight_manager: Any | None = None) -> None:
+        with self.loading_sessions(weight_manager):
+            self._load_package(model_dir)
+
+    def _load_package(self, model_dir: str | Path) -> None:
         load_start = time.perf_counter()
-        import tiiny_runtime
         self.model_dir = Path(model_dir).expanduser().resolve()
         self.config = config = json.loads((self.model_dir / "config.json").read_text(encoding="utf-8"))
         self.context_length = int(config["context_length"])
@@ -45,26 +40,21 @@ class MiniCPMV4_6Model:
         self.image_token_num = int(config.get("image_token_num", 256))
         self.patch_size = int(config.get("vision_patch_size", 14))
 
-        self.weight_manager = tiiny_runtime.WeightManager(0) if weight_manager is None else weight_manager
         install_weight_packages(config, self.model_dir, self.weight_manager)
 
-        prefill_path = self.model_dir / config["hmm_text_prefill_llm_path"]
-        decode_path = self.model_dir / config["hmm_text_decode_llm_path"]
-        prefill_ports = self.model_dir / config["prefill_ports_path"] if config.get("prefill_ports_path") else None
-        decode_ports = self.model_dir / config["decode_ports_path"] if config.get("decode_ports_path") else None
-
-        self.prefill = load_session(prefill_path, self.weight_manager, ports_path=prefill_ports)
-        self.prefill_length = int(self.prefill.get_input_shape(0)[1])
-        self.decode = load_session(
-            decode_path,
-            self.weight_manager,
-            ports_path=decode_ports,
-            dummy_all_caches=isinstance(self.prefill, CraftSession),
+        self.prefill = self.open_session(
+            self.model_dir / config["hmm_text_prefill_llm_path"],
+            ports_path=self.model_dir / config["prefill_ports_path"],
         )
-        if self.decode.get_input_shape(0)[1] != 1:
+        self.decode = self.open_session(
+            self.model_dir / config["hmm_text_decode_llm_path"],
+            ports_path=self.model_dir / config["decode_ports_path"],
+            dummy_all_caches=True,
+        )
+        self.prefill.bind_shared_caches(self.decode)
+        self.prefill_length = self.prefill.input_shape("hidden")[1]
+        if self.decode.input_shape("hidden")[1] != 1:
             raise ValueError("The decode graph must accept one token")
-        if isinstance(self.prefill, CraftSession) and isinstance(self.decode, CraftSession):
-            self.prefill.bind_shared_caches(self.decode)
 
         assets_dir = self.model_dir / config.get("hf_model_path", config.get("tokenizer_dir", "."))
         self.tokenizer = build_tokenizer_from_dir(assets_dir)
@@ -82,15 +72,13 @@ class MiniCPMV4_6Model:
                 if self.dynamic_vision_config.get("ports_path")
                 else None
             )
-            self.vision = load_session(
+            self.vision = self.open_session(
                 self.model_dir / self.dynamic_vision_config["hmm_vision_path"],
-                self.weight_manager,
                 ports_path=dyn_ports,
             )
         elif config.get("models"):
-            self.vision = load_session(
+            self.vision = self.open_session(
                 self.model_dir / config["models"][0]["hmm_vision_path"],
-                self.weight_manager,
             )
         self.processor = (
             AutoProcessor.from_pretrained(assets_dir, trust_remote_code=True)
@@ -105,10 +93,8 @@ class MiniCPMV4_6Model:
         )
 
     def reset_state(self) -> None:
-        if isinstance(self.prefill, CraftSession):
-            self.prefill.reset_caches()
-            if isinstance(self.decode, CraftSession):
-                self.prefill.bind_shared_caches(self.decode)
+        self.prefill.reset_caches()
+        self.prefill.bind_shared_caches(self.decode)
 
     @torch.inference_mode()
     def encode_vision_tile(
@@ -157,16 +143,7 @@ class MiniCPMV4_6Model:
     ) -> tuple[str, dict[str, Any]]:
         if (prompt is None) == (inputs_embeds is None):
             raise ValueError("Pass exactly one of prompt or inputs_embeds")
-        if max_new_tokens < 1:
-            raise ValueError("max_new_tokens must be positive")
-        if temperature < 0.0:
-            raise ValueError("temperature must be non-negative")
-        if top_k < 0:
-            raise ValueError("top_k must be non-negative")
-        if not 0.0 < top_p <= 1.0:
-            raise ValueError("top_p must be in (0, 1]")
-        if repetition_penalty <= 0.0:
-            raise ValueError("repetition_penalty must be positive")
+        generation = GenerationConfig(max_new_tokens, temperature, top_k, top_p, repetition_penalty)
 
         total_start = time.perf_counter()
         prompt_ids: torch.Tensor | None = None
@@ -177,20 +154,12 @@ class MiniCPMV4_6Model:
             embeddings = inputs_embeds.to(torch.float16)
 
         input_length = int(embeddings.shape[1])
-        if not 0 < input_length < self.context_length:
-            raise ValueError(f"Prompt must contain 1 to {self.context_length - 1} tokens")
-        max_new_tokens = min(max_new_tokens, self.context_length - input_length)
-
-        sampler: Sampler | None = None
-        if temperature > 0.0 or repetition_penalty != 1.0:
-            sampler = Sampler(
-                temperature=1.0 if temperature == 0.0 else temperature,
-                top_k=0 if temperature == 0.0 else top_k,
-                top_p=1.0 if temperature == 0.0 else top_p,
-                repetition_penalty=repetition_penalty,
-            )
+        limit = generation.token_limit(input_length, self.context_length)
+        sampler = generation.make_sampler()
 
         self.reset_state()
+        # The recurrent branch multiplies by 1 for real tokens and 0 for padding.
+        token_offsets = torch.arange(self.prefill_length)[None, :]
         start = time.perf_counter()
         logits = None
         for past_length in range(0, input_length, self.prefill_length):
@@ -199,53 +168,39 @@ class MiniCPMV4_6Model:
             pad = self.prefill_length - current_length
             padded = F.pad(chunk, (0, 0, 0, pad))
             pos_ids = torch.arange(past_length, past_length + self.prefill_length, dtype=torch.int32)
-            linear_mask = np.zeros((1, self.prefill_length), dtype=np.float16)
-            linear_mask[:, :current_length] = 1
-            logits = self.prefill.forward(
-                [
-                    padded,
-                    pos_ids,
-                    np.array([past_length], dtype=np.int32),
-                    np.array([current_length], dtype=np.int32),
-                    linear_mask,
-                ]
-            )[0]
+            inputs = {
+                "hidden": padded,
+                "position_ids": pos_ids,
+                "valid": torch.tensor([past_length], dtype=torch.int32),
+                "current": torch.tensor([current_length], dtype=torch.int32),
+                "linear_mask": (token_offsets < current_length).half(),
+            }
+            logits = self.prefill.run_named(inputs, outputs=("logits",))["logits"]
         prefill_seconds = time.perf_counter() - start
 
-        generated: list[int] = []
-        start = time.perf_counter()
-        for step in range(max_new_tokens):
-            step_logits = logits.reshape(-1, logits.shape[-1])[-1]
-            token_id = int(step_logits.argmax().item() if sampler is None else sampler(step_logits, prompt_ids).item())
-            if token_id in self.eos_ids:
-                break
-            generated.append(token_id)
-            if len(generated) == max_new_tokens:
-                break
-            past_length = input_length + step
+        def decode_step(token_id: int, past_length: int) -> torch.Tensor:
             token_embed = F.embedding(torch.tensor([[token_id]]), self.embedding_weight).to(torch.float16)
-            logits = self.decode.forward(
-                [
-                    token_embed,
-                    torch.tensor([past_length], dtype=torch.int32),
-                    np.array([past_length], dtype=np.int32),
-                    np.array([1], dtype=np.int32),
-                    np.ones((1, 1), dtype=np.float16),
-                ]
-            )[0]
-        decode_seconds = time.perf_counter() - start
-        total_seconds = time.perf_counter() - total_start
-        generated_tokens = len(generated)
+            inputs = {
+                "hidden": token_embed,
+                "position_ids": torch.tensor([past_length], dtype=torch.int32),
+                "valid": torch.tensor([past_length], dtype=torch.int32),
+                "current": torch.tensor([1], dtype=torch.int32),
+                "linear_mask": torch.ones((1, 1), dtype=torch.float16),
+            }
+            return self.decode.run_named(inputs, outputs=("logits",))["logits"]
 
-        return self.tokenizer.decode(generated, skip_special_tokens=True), {
-            "prompt_tokens": input_length,
-            "generated_tokens": generated_tokens,
-            "prefill_seconds": prefill_seconds,
-            "decode_seconds": decode_seconds,
-            "prefill_tps": input_length / prefill_seconds if prefill_seconds > 0 else 0.0,
-            "decode_tps": generated_tokens / decode_seconds if decode_seconds > 0 else 0.0,
-            "total_seconds": total_seconds,
-        }
+        return generate_tokens(
+            logits,
+            decode_step,
+            prompt_ids=prompt_ids,
+            input_length=input_length,
+            limit=limit,
+            sampler=sampler,
+            eos_ids=self.eos_ids,
+            tokenizer=self.tokenizer,
+            prefill_seconds=prefill_seconds,
+            total_start=total_start,
+        )
 
 
 MiniCPMV4_6 = MiniCPMV4_6Model

@@ -73,54 +73,54 @@ def main(argv=None):
     initial_latents = np.load(args.initial_latents) if args.initial_latents else None
     from .model import Flux3KleinModel
 
-    model = Flux3KleinModel(args.model_dir)
-    try:
-        width, height = resolve_preset_size(model.config, args.resolution, args.aspect_ratio)
-    except ValueError as error:
-        parser.error(str(error))
-    logger.info("Output resolution: %dx%d", width, height)
-    started = time.perf_counter()
-    image, final = model.generate(
-        prompt_text,
-        reference_images=args.reference,
-        resize_references=args.resize_references,
-        seed=args.seed,
-        initial_latents=initial_latents,
-        steps=args.steps,
-        alpha=args.alpha,
-        width=width,
-        height=height,
-        progress=lambda index, total: logger.info("Denoise %d/%d", index, total),
-    )
-    elapsed = time.perf_counter() - started
-    args.output_dir.mkdir(parents=True, exist_ok=True)
-    output = args.output_dir / "generated.png"
-    image.save(output)
-    np.save(args.output_dir / "final_latents.npy", final.numpy())
-    preset = next(
-        (
-            (tier, ratio)
-            for tier, ratios in RESOLUTION_PRESETS.items()
-            for ratio, size in ratios.items()
-            if size == (width, height)
-        ),
-        (None, None),
-    )
-    metadata = {
-        "model_dir": str(args.model_dir),
-        "prompt": prompt_text or model.config.get("prompt"),
-        "resolution": args.resolution or preset[0],
-        "aspect_ratio": args.aspect_ratio or preset[1],
-        "width": width,
-        "height": height,
-        "seed": args.seed,
-        "steps": args.steps or model.config["steps"],
-        "alpha": args.alpha if args.alpha is not None else model.config.get("alpha", 6.93),
-        "references": [str(path) for path in (args.reference or [])],
-        "elapsed_seconds": elapsed,
-        "vae_decode": getattr(model, "last_decode_stats", None),
-        "vae_encode": getattr(model, "last_encode_stats", None),
-    }
+    with Flux3KleinModel(args.model_dir) as model:
+        try:
+            width, height = resolve_preset_size(model.config, args.resolution, args.aspect_ratio)
+        except ValueError as error:
+            parser.error(str(error))
+        logger.info("Output resolution: %dx%d", width, height)
+        started = time.perf_counter()
+        image, final = model.generate(
+            prompt_text,
+            reference_images=args.reference,
+            resize_references=args.resize_references,
+            seed=args.seed,
+            initial_latents=initial_latents,
+            steps=args.steps,
+            alpha=args.alpha,
+            width=width,
+            height=height,
+            progress=lambda index, total: logger.info("Denoise %d/%d", index, total),
+        )
+        elapsed = time.perf_counter() - started
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        output = args.output_dir / "generated.png"
+        image.save(output)
+        np.save(args.output_dir / "final_latents.npy", final.numpy())
+        preset = next(
+            (
+                (tier, ratio)
+                for tier, ratios in RESOLUTION_PRESETS.items()
+                for ratio, size in ratios.items()
+                if size == (width, height)
+            ),
+            (None, None),
+        )
+        metadata = {
+            "model_dir": str(args.model_dir),
+            "prompt": prompt_text or model.config.get("prompt"),
+            "resolution": args.resolution or preset[0],
+            "aspect_ratio": args.aspect_ratio or preset[1],
+            "width": width,
+            "height": height,
+            "seed": args.seed,
+            "steps": args.steps or model.config["steps"],
+            "alpha": args.alpha if args.alpha is not None else model.config.get("alpha", 6.93),
+            "references": [str(path) for path in (args.reference or [])],
+            "elapsed_seconds": elapsed,
+            "vae_decode": getattr(model, "last_decode_stats", None),
+            "vae_encode": getattr(model, "last_encode_stats", None),
+        }
     (args.output_dir / "result.json").write_text(json.dumps(metadata, indent=2, ensure_ascii=False) + "\n")
     logger.info("Saved %dx%d image to %s in %.2fs", image.width, image.height, output, elapsed)
     print(output.resolve())

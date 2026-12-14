@@ -1,6 +1,7 @@
 import json
 import math
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
@@ -97,13 +98,7 @@ class SenseNovaModel:
         count = h * w
         bucket = select_bucket(self.target_buckets, count)
         tokenizer, embedding = self.tokenizer, self.embedding
-        prefill = self.text_prefill.load()
-        target = bucket.graph.load(prefill.manager, cache_source=prefill)
-        reference_prefill = None
-        visual_embeds, grids = [], []
-        if images:
-            visual_embeds, grids = self.reference_encoder.encode(images)
-            reference_prefill = self.reference_encoder.graph.load(prefill.manager, cache_source=prefill)
+        visual_embeds, grids = self.reference_encoder.encode(images) if images else ([], [])
         image_encoder, pixel_head = self.image_encoder, self.pixel_head
         chunk = self.text_chunk
         abs_x = np.tile(
@@ -154,8 +149,6 @@ class SenseNovaModel:
                 )
             return length, length
 
-        positive_length = prefix(prompt, SYSTEM_PROMPT, "<think>\n\n</think>\n\n<img>") if guidance == 1 else None
-
         def predict(t, image, text, system, suffix):
             # Refill the shared text cache for each CFG branch; target
             # graphs never change its prefix.
@@ -182,7 +175,14 @@ class SenseNovaModel:
                 out = torch.from_numpy(pixel_head.run(None, {self.pixel_head_input: hidden})[0])
             return (out[:, :count] - z) / max(1 - float(t), self.timestep_epsilon)
 
-        try:
+        with ExitStack() as resources:
+            prefill = resources.enter_context(self.text_prefill)
+            target = bucket.graph.load(prefill.manager, cache_source=prefill)
+            resources.callback(target.close)
+            if images:
+                reference = self.reference_encoder.graph.load(prefill.manager, cache_source=prefill)
+                resources.callback(reference.close)
+            positive_length = prefix(prompt, SYSTEM_PROMPT, "<think>\n\n</think>\n\n<img>") if guidance == 1 else None
             for i in range(steps):
                 image = unpatchify(z, height, width, 3, patch)
                 feeds = {
@@ -203,11 +203,6 @@ class SenseNovaModel:
                     pred = uncond + guidance * (pred - uncond)
                 z += (times[i + 1] - times[i]) * pred
                 logger.info("Denoise %d/%d", i + 1, steps)
-        finally:
-            target.close()
-            if reference_prefill:
-                reference_prefill.close()
-            prefill.close()
         image = to_image(unpatchify(z, height, width, 3, patch))
         logger.info("Generated %dx%d image in %.2fs", image.width, image.height, time.perf_counter() - started)
         return image

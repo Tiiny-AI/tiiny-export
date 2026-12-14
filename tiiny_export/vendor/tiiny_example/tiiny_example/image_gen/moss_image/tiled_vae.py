@@ -1,6 +1,7 @@
 """Tiled VAE decoding with independent GroupNorm and overlap blending."""
 
-import numpy as np
+import torch
+import torch.nn.functional as F
 
 
 def select_vae_tile(settings, width, height, requested=None):
@@ -23,14 +24,14 @@ def _tile_starts(length, tile, stride):
 
 
 def _blend_axis(starts, index, tile):
-    weights = np.ones(tile, dtype=np.float32)
+    weights = torch.ones(tile, dtype=torch.float32)
     if index:
         overlap = starts[index - 1] + tile - starts[index]
-        weights[:overlap] *= np.arange(1, overlap + 1, dtype=np.float32) / (overlap + 1)
+        weights[:overlap] *= torch.arange(1, overlap + 1, dtype=torch.float32) / (overlap + 1)
     if index + 1 < len(starts):
         overlap = starts[index] + tile - starts[index + 1]
         if overlap:
-            weights[-overlap:] *= np.arange(overlap, 0, -1, dtype=np.float32) / (overlap + 1)
+            weights[-overlap:] *= torch.arange(overlap, 0, -1, dtype=torch.float32) / (overlap + 1)
     return weights
 
 
@@ -50,17 +51,15 @@ def tiled_decode(latents, settings, decode, tile_size=None):
     pixel_ys, pixel_xs = [value * 16 for value in ys], [value * 16 for value in xs]
     y_weights = [_blend_axis(pixel_ys, i, edge) for i in range(len(ys))]
     x_weights = [_blend_axis(pixel_xs, i, edge) for i in range(len(xs))]
-    output = np.zeros((1, 3, height * 16, width * 16), dtype=np.float32)
-    total_weight = np.zeros((1, 1, height * 16, width * 16), dtype=np.float32)
+    output = torch.zeros((1, 3, height * 16, width * 16), dtype=torch.float32)
+    total_weight = torch.zeros((1, 1, height * 16, width * 16), dtype=torch.float32)
     for iy, y in enumerate(ys):
         for ix, x in enumerate(xs):
             valid_height, valid_width = min(tile, height - y), min(tile, width - x)
             latent_tile = latents[..., y : y + valid_height, x : x + valid_width]
             if valid_height < tile or valid_width < tile:
-                latent_tile = np.pad(
-                    latent_tile, ((0, 0), (0, 0), (0, tile - valid_height), (0, tile - valid_width)), mode="edge"
-                )
-            sample = np.asarray(decode(np.ascontiguousarray(latent_tile), key), dtype=np.float32)
+                latent_tile = F.pad(latent_tile, (0, tile - valid_width, 0, tile - valid_height), mode="replicate")
+            sample = decode(latent_tile, key).float()
             if sample.shape != (1, 3, edge, edge):
                 raise ValueError(f"VAE tile {key} returned {sample.shape}; expected {(1, 3, edge, edge)}")
             h, w = valid_height * 16, valid_width * 16
@@ -68,6 +67,6 @@ def tiled_decode(latents, settings, decode, tile_size=None):
             weight = y_weights[iy][:h, None] * x_weights[ix][None, :w]
             output[..., py : py + h, px : px + w] += sample[..., :h, :w] * weight
             total_weight[..., py : py + h, px : px + w] += weight
-    if np.any(total_weight <= 0):
+    if torch.any(total_weight <= 0):
         raise ValueError("VAE tile windows did not cover the complete image")
     return output / total_weight

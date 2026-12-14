@@ -1,32 +1,18 @@
 """Token lookup and the fixed text graph used by FLUX, Z-Image, Krea and ERNIE."""
 
-import gc
-import json
-from pathlib import Path
+from contextlib import closing
 
 import torch
 import torch.nn.functional as F
 from safetensors.torch import load_file
+
+from tiiny_example.common.runtime.weights import installed_weights
 
 from .tensors import pad_tokens
 
 
 def load_embedding(path):
     return next(iter(load_file(str(path)).values()))
-
-
-def load_scheduler(path):
-    import diffusers
-
-    config = json.loads(path.read_text())
-    return getattr(diffusers, config["_class_name"]).from_config(config)
-
-
-def _craft_ports_path(hmm_path: str | Path) -> Path | None:
-    path = Path(hmm_path)
-    stem = path.name.removesuffix("_graph.strip.hmm").removesuffix("_graph.hmm").removesuffix(".hmm")
-    candidate = path.parent / "ports" / f"{stem}.json"
-    return candidate if candidate.is_file() else None
 
 
 class TextEncoder:
@@ -36,26 +22,26 @@ class TextEncoder:
         self.graph = graph
         self.max_tokens = max_tokens
         self.cached = cached
-        ports_path = _craft_ports_path(graph.path) if cached else None
+        self.ports_path = ports_path = graph.ports_path if cached else None
         if ports_path is not None:
-            self.chunk = int(json.loads(ports_path.read_text())["shape"][1])
+            self.chunk = int(graph.ports.metadata["shape"][1])
         else:
             self.chunk = graph.input_shapes[0][1]
 
     def encode(self, text):
         ids = self.tokenizer(text, return_tensors="pt", truncation=True, max_length=self.max_tokens).input_ids
-        ports_path = _craft_ports_path(self.graph.path) if self.cached else None
+        ports_path = self.ports_path
         if ports_path is not None:
-            from tiiny_example.common.session import CraftSession, load_session
-
             import tiiny_runtime
-            manager = tiiny_runtime.WeightManager(0)
-            package = tiiny_runtime.WeightPackage(self.graph.weights)
-            package.install(manager, package.hashes)
-            session = None
+
+            from tiiny_example.common.runtime.craft import CraftSession, load_session
+
             outputs = []
-            try:
-                session = load_session(self.graph.path, manager, ports_path=ports_path)
+            with (
+                closing(tiiny_runtime.WeightManager(0)) as manager,
+                installed_weights(self.graph.weights, manager),
+                load_session(self.graph.path, manager, ports_path=ports_path) as session,
+            ):
                 if isinstance(session, CraftSession):
                     session.reset_caches()
                 for offset in range(0, ids.shape[1], self.chunk):
@@ -69,22 +55,10 @@ class TextEncoder:
                         ]
                     )
                     outputs.append(out[0][:, : tokens.shape[1]].float().clone())
-            finally:
-                session = None
-                gc.collect()
-                try:
-                    package.uninstall(manager, package.hashes)
-                except Exception:
-                    pass
-                try:
-                    package.close()
-                except Exception:
-                    pass
             return torch.cat(outputs, dim=1)
 
-        graph = self.graph.load()
         outputs = []
-        try:
+        with self.graph as graph:
             for offset in range(0, ids.shape[1], self.chunk):
                 tokens = ids[:, offset : offset + self.chunk]
                 embeds = pad_tokens(F.embedding(tokens, self.embedding), self.chunk)
@@ -97,6 +71,4 @@ class TextEncoder:
                 else:
                     out = graph(embeds)
                 outputs.append(out[0][:, : tokens.shape[1]])
-        finally:
-            graph.close()
         return torch.cat(outputs, dim=1)

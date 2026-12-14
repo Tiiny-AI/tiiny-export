@@ -52,47 +52,49 @@ def main() -> None:
         {"role": "user", "content": content},
     ]
 
-    model = MiniCPMV4_5Model(args.model_dir)
-    sampler = None
-    if any(value is not None for value in (args.temperature, args.top_k, args.top_p, args.repetition_penalty)):
-        generation_config = model.generation_config
-        sampler = Sampler(
-            temperature=(
-                args.temperature
-                if args.temperature is not None
-                else float(getattr(generation_config, "temperature", 1.0) or 1.0)
-            ),
-            top_k=(args.top_k if args.top_k is not None else int(getattr(generation_config, "top_k", 0) or 0)),
-            top_p=(args.top_p if args.top_p is not None else float(getattr(generation_config, "top_p", 1.0) or 1.0)),
-            repetition_penalty=(
-                args.repetition_penalty
-                if args.repetition_penalty is not None
-                else float(getattr(generation_config, "repetition_penalty", 1.0) or 1.0)
-            ),
-        )
+    with MiniCPMV4_5Model(args.model_dir) as model:
+        sampler = None
+        if any(value is not None for value in (args.temperature, args.top_k, args.top_p, args.repetition_penalty)):
+            generation_config = model.generation_config
+            sampler = Sampler(
+                temperature=(
+                    args.temperature
+                    if args.temperature is not None
+                    else float(getattr(generation_config, "temperature", 1.0) or 1.0)
+                ),
+                top_k=(args.top_k if args.top_k is not None else int(getattr(generation_config, "top_k", 0) or 0)),
+                top_p=(
+                    args.top_p if args.top_p is not None else float(getattr(generation_config, "top_p", 1.0) or 1.0)
+                ),
+                repetition_penalty=(
+                    args.repetition_penalty
+                    if args.repetition_penalty is not None
+                    else float(getattr(generation_config, "repetition_penalty", 1.0) or 1.0)
+                ),
+            )
 
-    t0 = time.perf_counter()
-    if args.output:
-        text = model.chat(
-            conversations,
-            max_out_len=args.max_new_tokens,
-            sampler=sampler,
-            stream_callback=None,
-            enable_thinking=args.enable_thinking,
-        )
-        out_path = Path(args.output)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(text, encoding="utf-8")
-        logger.info("Saved output to %s", out_path)
-    else:
-        model.chat(
-            conversations,
-            max_out_len=args.max_new_tokens,
-            sampler=sampler,
-            stream_callback=_stream_callback,
-            enable_thinking=args.enable_thinking,
-        )
-        print()
+        t0 = time.perf_counter()
+        if args.output:
+            text = model.chat(
+                conversations,
+                max_out_len=args.max_new_tokens,
+                sampler=sampler,
+                stream_callback=None,
+                enable_thinking=args.enable_thinking,
+            )
+            out_path = Path(args.output)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(text, encoding="utf-8")
+            logger.info("Saved output to %s", out_path)
+        else:
+            model.chat(
+                conversations,
+                max_out_len=args.max_new_tokens,
+                sampler=sampler,
+                stream_callback=_stream_callback,
+                enable_thinking=args.enable_thinking,
+            )
+            print()
     logger.info("Completed inference in %.2fs", time.perf_counter() - t0)
 
 

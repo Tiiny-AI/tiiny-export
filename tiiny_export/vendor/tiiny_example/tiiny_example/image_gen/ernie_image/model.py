@@ -9,7 +9,7 @@ from tiiny_example.common.logging import get_logger
 
 from ..common.graph import Graph, TokenBucket, select_bucket
 from ..common.tensors import frequency, key_mask, pad_tokens
-from ..common.text import TextEncoder, load_embedding, load_scheduler
+from ..common.text import TextEncoder, load_embedding
 from ..common.vae import TiledVAE
 
 
@@ -49,7 +49,10 @@ class ErnieImageModel:
             weights["vae"],
             scale=cfg["vae_scale_factor"],
         )
-        self.scheduler = load_scheduler(root / "scheduler/scheduler_config.json")
+        from diffusers import FlowMatchEulerDiscreteScheduler
+
+        sched_cfg = json.loads((root / "scheduler/scheduler_config.json").read_text())
+        self.scheduler = FlowMatchEulerDiscreteScheduler.from_config(sched_cfg.get("schedule", sched_cfg))
         self.max_text_tokens = cfg["max_text_tokens"]
         self.timestep_dim = cfg["transformer"]["hidden_size"]
         self.latent_channels = self.transformer_buckets[0].graph.input_shapes[0][-1]
@@ -72,7 +75,6 @@ class ErnieImageModel:
         bucket = select_bucket(self.transformer_buckets, width // 16 * (height // 16))
         positive = self.text_encoder.encode(prompt)
         negative = self.text_encoder.encode(negative_prompt) if guidance != 1 else None
-        dit = bucket.graph.load()
         capacity = bucket.tokens
         text_capacity = self.max_text_tokens
         h, w = height // 16, width // 16
@@ -114,7 +116,7 @@ class ErnieImageModel:
                 )
             return dit(*args)[0][:, :count]
 
-        try:
+        with bucket.graph as dit:
             for i, t in enumerate(scheduler.timesteps):
                 pred = predict(positive, t)
                 if negative is not None:
@@ -122,8 +124,6 @@ class ErnieImageModel:
                     pred = uncond + guidance * (pred - uncond)
                 latents = scheduler.step(pred, t, latents, return_dict=False)[0]
                 logger.info("Denoise %d/%d", i + 1, steps)
-        finally:
-            dit.close()
         image = self.vae.decode(latents.transpose(1, 2).reshape(1, channels, h, w))
         logger.info("Generated %dx%d image in %.2fs", image.width, image.height, time.perf_counter() - started)
         return image
