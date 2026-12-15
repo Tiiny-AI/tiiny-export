@@ -83,8 +83,22 @@ class NemotronHModel(SessionOwner):
         top_k: int = 0,
         top_p: float = 1.0,
         repetition_penalty: float = 1.0,
+        min_p: float = 0.0,
+        presence_penalty: float = 0.0,
+        frequency_penalty: float = 0.0,
+        seed: int | None = None,
     ) -> tuple[str, dict[str, Any]]:
-        generation = GenerationConfig(max_new_tokens, temperature, top_k, top_p, repetition_penalty)
+        generation = GenerationConfig(
+            max_new_tokens,
+            temperature,
+            top_k,
+            top_p,
+            repetition_penalty,
+            min_p=min_p,
+            presence_penalty=presence_penalty,
+            frequency_penalty=frequency_penalty,
+            seed=seed,
+        )
 
         total_start = time.perf_counter()
         ids = self.preprocess_prompt(prompt)
