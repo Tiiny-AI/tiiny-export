@@ -139,7 +139,28 @@ Reference terminal demos for running exported packages on **Tiiny Pocket** are b
 
 > **Prerequisites**: Tiiny Pocket (`Linux aarch64` with NPU kernel driver) and **Python 3.12–3.14** (a C++20 compiler is only needed when building [`tiiny-runtime-base`](tiiny_export/vendor/tiiny_runtime/README.md) from source instead of installing a prebuilt wheel).
 
-1. **Copy the exported package** (`output/<package-name>/`, containing `config.json`, HMM graphs, weight packages, and tokenizer/processor assets) to Tiiny Pocket.
+1. **Copy the exported package** (`output/<package-name>/`, containing `config.json`, HMM graphs, weight packages, and tokenizer/processor assets) to Tiiny Pocket over SSH.
+
+   SSH needs device service 0.1.62 or later. Enable it once from your computer with the
+   [Tiiny CLI](https://dev.tiiny.ai/#/api-reference-ssh) (accept the agreement, enter the
+   device password, give your public key):
+   ```bash
+   tiiny ssh enable
+   tiiny ssh status        # prints the login command
+   ```
+   Then copy the package. Large packages belong on `/data` (the user-data volume, available
+   while the device is unlocked); `/home` is a small overlay:
+   ```bash
+   ssh -p 3588 tiiny@<device-ip> 'mkdir -p /data/tiiny-export'
+   scp -P 3588 -r output/<package-name> tiiny@<device-ip>:/data/tiiny-export/
+   ssh -p 3588 tiiny@<device-ip>
+   ```
+   Before installing anything on the device, read
+   [Keep Tiiny system components intact](https://dev.tiiny.ai/#/api-reference-ssh).
+
+   The device's system Python is 3.11. Install [uv](https://docs.astral.sh/uv/) for the
+   `tiiny` user (`curl -LsSf https://astral.sh/uv/install.sh | sh`); `uv venv --python 3.12`
+   in the next step then downloads Python 3.12 for you.
 
 2. **Install `tiiny_example` on Tiiny Pocket** (`tiiny_example` is pure Python and depends on the standalone open-source [`tiiny-runtime-base`](tiiny_export/vendor/tiiny_runtime/README.md) package; no external SDK or `LD_LIBRARY_PATH` needed)
    ```bash
