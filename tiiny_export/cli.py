@@ -7,7 +7,7 @@ from typing import Any
 
 from tiiny_export.core.display import set_ui_mode
 from tiiny_export.core.logging_utils import setup_logging
-from tiiny_export.core.quantization import parse_quant_groups
+from tiiny_export.core.quantization import SUPPORTED_ACT_BITS, SUPPORTED_WEIGHT_BITS, parse_quant_groups
 from tiiny_export.exporters.registry import create_exporter, list_model_types
 
 
@@ -35,7 +35,25 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
         default=0,
         help="Max number of concurrent compile tasks (0 = unlimited)",
     )
-    parser.add_argument("--int8", action="store_true", help="Use INT8 quantisation where supported")
+    parser.add_argument(
+        "--int8",
+        action="store_true",
+        help="Alias for --weight-bits 8 (use INT8 weight quantisation where supported)",
+    )
+    parser.add_argument(
+        "--weight-bits",
+        type=int,
+        choices=SUPPORTED_WEIGHT_BITS,
+        default=None,
+        help="Override default SSFP weight bit-width (4-8); omit to use each model's verified default",
+    )
+    parser.add_argument(
+        "--act-bits",
+        type=int,
+        choices=SUPPORTED_ACT_BITS,
+        default=None,
+        help="Override default activation bit-width (8 or 16); omit to use each model's verified default",
+    )
     parser.add_argument(
         "--ui",
         choices=("auto", "rich", "plain"),
@@ -164,6 +182,9 @@ def _create_exporter(args: argparse.Namespace):
     model_dir = _resolve_local_or_repo_arg(args.model_dir, project_root)
     work_dir = _resolve_project_local_path(args.work_dir, project_root)
     output_dir = _resolve_output_dir_arg(args.output_dir, project_root)
+    if args.int8 and args.weight_bits is not None and args.weight_bits != 8:
+        raise ValueError("--int8 cannot be combined with --weight-bits != 8")
+    weight_bits = 8 if args.int8 else args.weight_bits
     return create_exporter(
         args.model_type,
         project_root=project_root,
@@ -171,7 +192,9 @@ def _create_exporter(args: argparse.Namespace):
         output_dir=output_dir,
         model_dir=model_dir,
         output_name=args.output_name,
-        int8=args.int8,
+        int8=bool(args.int8 or args.weight_bits == 8),
+        weight_bits=weight_bits,
+        act_bits=args.act_bits,
         quant_groups=args.quant_groups,
         max_concurrent=args.max_concurrent,
         exporter_kwargs=_build_exporter_kwargs(args, project_root),

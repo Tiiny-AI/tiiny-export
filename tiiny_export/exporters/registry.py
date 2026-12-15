@@ -246,6 +246,62 @@ _EXPORTER_SPECS: dict[str, ExporterSpec] = {
         # capture_outputs behaviour.
         transformers_require_min="5.0.0",
     ),
+    # ── TTS ────────────────────────────────────────────────────────
+    "omnivoice": ExporterSpec(
+        "tiiny_export.exporters.tts.omnivoice.exporter",
+        exporter_kwargs=("weight_bits", "act_bits"),
+        transformers_require_min="5.3.0",
+        transformers_require_max="5.3.0",
+    ),
+    "vibevoice_1.5b": ExporterSpec(
+        "tiiny_export.exporters.tts.vibevoice.exporter",
+        exporter_kwargs=("weight_bits", "act_bits"),
+        transformers_require_min="5.5.0",
+    ),
+    "vibevoice_realtime_0.5b": ExporterSpec(
+        "tiiny_export.exporters.tts.vibevoice.realtime.exporter",
+        exporter_kwargs=("weight_bits", "act_bits"),
+        transformers_require_min="4.57.6",
+    ),
+    "qwen3_tts_0.6b_base": ExporterSpec(
+        "tiiny_export.exporters.tts.qwen3_tts.exporter",
+        exporter_kwargs=("tokenizer_dir", "weight_bits", "act_bits"),
+        transformers_require_min="4.57.6",
+        transformers_require_max="4.57.6",
+    ),
+    "qwen3_tts_1.7b_base": ExporterSpec(
+        "tiiny_export.exporters.tts.qwen3_tts.exporter",
+        exporter_kwargs=("tokenizer_dir", "weight_bits", "act_bits"),
+        transformers_require_min="4.57.6",
+        transformers_require_max="4.57.6",
+    ),
+    "qwen3_tts_1.7b_voice_design": ExporterSpec(
+        "tiiny_export.exporters.tts.qwen3_tts.exporter",
+        exporter_kwargs=("tokenizer_dir", "weight_bits", "act_bits"),
+        transformers_require_min="4.57.6",
+        transformers_require_max="4.57.6",
+    ),
+    "qwen3_tts_0.6b_custom_voice": ExporterSpec(
+        "tiiny_export.exporters.tts.qwen3_tts.exporter",
+        exporter_kwargs=("tokenizer_dir", "weight_bits", "act_bits"),
+        transformers_require_min="4.57.6",
+        transformers_require_max="4.57.6",
+    ),
+    "qwen3_tts_1.7b_custom_voice": ExporterSpec(
+        "tiiny_export.exporters.tts.qwen3_tts.exporter",
+        exporter_kwargs=("tokenizer_dir", "weight_bits", "act_bits"),
+        transformers_require_min="4.57.6",
+        transformers_require_max="4.57.6",
+    ),
+    "voxcpm2": ExporterSpec(
+        "tiiny_export.exporters.tts.voxcpm2.exporter",
+        exporter_kwargs=("weight_bits", "act_bits"),
+    ),
+    "cosyvoice3_0.5b_rl": ExporterSpec(
+        "tiiny_export.exporters.tts.cosyvoice3.exporter",
+        exporter_kwargs=("weight_bits", "act_bits"),
+        transformers_require_min="4.57.6",
+    ),
 }
 
 
@@ -262,16 +318,27 @@ def create_exporter(
     model_dir: str | None = None,
     output_name: str | None = None,
     int8: bool = False,
+    weight_bits: int | None = None,
+    act_bits: int | None = None,
     quant_groups: dict[str, Any] | None = None,
     max_concurrent: int = 0,
     exporter_kwargs: dict[str, Any] | None = None,
 ) -> BaseExporter:
     if type(max_concurrent) is not int or max_concurrent < 0:
         raise ValueError("max_concurrent must be a nonnegative integer (0 = unlimited)")
+    if int8 and weight_bits is not None and weight_bits != 8:
+        raise ValueError("int8=True cannot be combined with weight_bits != 8")
+    if weight_bits is None and int8:
+        weight_bits = 8
     spec = _EXPORTER_SPECS.get(model_type)
     if spec is None:
         available = ", ".join(list_model_types())
         raise ValueError(f"Unknown model type: {model_type}. Available: {available}")
+
+    if weight_bits is not None and weight_bits not in (4, 8) and "weight_bits" not in spec.exporter_kwargs:
+        raise ValueError(f"{model_type} does not yet support --weight-bits {weight_bits}; use 4 or 8")
+    if act_bits is not None and "act_bits" not in spec.exporter_kwargs:
+        raise ValueError(f"{model_type} does not yet support --act-bits {act_bits}")
 
     spec.check_transformers_version()
 
@@ -279,13 +346,17 @@ def create_exporter(
     allowed_exporter_kwargs = {
         key: value for key, value in (exporter_kwargs or {}).items() if key in spec.exporter_kwargs
     }
+    if "weight_bits" in spec.exporter_kwargs:
+        allowed_exporter_kwargs["weight_bits"] = weight_bits
+    if "act_bits" in spec.exporter_kwargs:
+        allowed_exporter_kwargs["act_bits"] = act_bits
     exporter = mod.create_exporter(
         model_type,
         project_root=project_root,
         work_dir=work_dir,
         output_dir=output_dir,
         model_dir=model_dir,
-        int8=int8,
+        int8=bool(int8 or weight_bits == 8),
         quant_groups=quant_groups,
         **allowed_exporter_kwargs,
     )
