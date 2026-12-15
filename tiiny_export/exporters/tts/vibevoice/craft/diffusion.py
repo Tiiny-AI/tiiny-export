@@ -107,7 +107,7 @@ class _VibeVoiceDiffusionTable:
     kind: str  # "time" | "coeff"
 
     def build(self) -> np.ndarray:
-        from diffusers import DPMSolverMultistepScheduler
+        from diffusers.schedulers.scheduling_dpmsolver_multistep import DPMSolverMultistepScheduler
 
         config = dict(self.scheduler_config)
         if config.pop("scheduler_class", None) != "DPMSolverMultistepScheduler":

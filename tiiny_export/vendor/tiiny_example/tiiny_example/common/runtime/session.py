@@ -177,6 +177,14 @@ class HmSession:
             self._initial_outputs[output] = self.model.get_dev_output(output)
         self._state_pairs = dict(pairs)
 
+    def reset_state(self) -> None:
+        """Zero recurrent state buffers and restore initial output bindings."""
+        for output, buffer in self._initial_outputs.items():
+            self.model.set_dev_output(output, buffer)
+        self._last_state.clear()
+        for name in self._state_pairs:
+            self.model.zero_input(name)
+
     def share_caches(self, other: HmSession, names: Sequence[str]) -> None:
         self.require_inputs(names)
         other.require_inputs(names)

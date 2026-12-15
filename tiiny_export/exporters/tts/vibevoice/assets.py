@@ -55,7 +55,7 @@ def export_runtime_assets(model_dir: str, output_dir: str) -> None:
     tokenizer_source = (
         str(source) if (source / "tokenizer.json").is_file() else processor["language_model_pretrained_name"]
     )
-    tokenizer = AutoTokenizer.from_pretrained(tokenizer_source, local_files_only=True)
+    tokenizer = AutoTokenizer.from_pretrained(tokenizer_source, local_files_only=Path(tokenizer_source).exists())
     tokens = ["<|vision_start|>", "<|vision_end|>", "<|vision_pad|>"]
     tokenizer.add_special_tokens({"additional_special_tokens": tokens})
     ids = {

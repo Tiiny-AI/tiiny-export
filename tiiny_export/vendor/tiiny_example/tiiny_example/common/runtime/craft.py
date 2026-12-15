@@ -22,8 +22,19 @@ class CraftSession(HmSession):
             raise ValueError("Craft input metadata does not match the loaded HMM")
         if not set(port_map.physical_outputs).issubset(self.output_names):
             raise ValueError("Craft output metadata does not match the loaded HMM")
-        self.configure_state(dict(port_map.state_output_pairs))
-        state_phys_outputs = {phys_out for _, phys_out in self.port_map.state_output_pairs}
+        state_pairs = dict(port_map.state_output_pairs)
+        for logical_in, phys_in in port_map.input_map.items():
+            if phys_in not in state_pairs:
+                candidates = [f"next_{logical_in}", f"new_{logical_in}"]
+                if logical_in.startswith("past_"):
+                    candidates.append(f"present_{logical_in.removeprefix('past_')}")
+                for next_name in candidates:
+                    if next_name in port_map.output_map:
+                        state_pairs[phys_in] = port_map.output_map[next_name]
+                        break
+        self.configure_state(state_pairs)
+        self._bound_inputs.update(self._state_pairs)
+        state_phys_outputs = set(self._state_pairs.values())
         host_outputs = tuple(
             logical
             for logical in self.port_map.logical_outputs
@@ -166,6 +177,21 @@ def load_session(
     """Load an HMM using physical names or the supplied Craft port descriptor."""
     import tiiny_runtime
 
+    if ports_path is None:
+        hmm = Path(hmm_path)
+        stem = hmm.name
+        for suffix in ("_graph.strip.hmm", "_graph.hmm", ".strip.hmm", ".hmm"):
+            if stem.endswith(suffix):
+                stem = stem[: -len(suffix)]
+                break
+        for candidate in (
+            hmm.parent / "ports" / f"{stem}.json",
+            hmm.with_suffix(".ports.json"),
+            hmm.with_name(f"{stem}.ports.json"),
+        ):
+            if candidate.is_file():
+                ports_path = candidate
+                break
     port_map = PortMap.from_file(ports_path) if ports_path is not None else None
     selected_dummies = list(dummy_inputs)
     if dummy_all_caches and not selected_dummies and port_map is not None:
