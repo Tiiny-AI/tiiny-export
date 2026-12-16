@@ -224,8 +224,8 @@ __marimo__/
 # Output dirs
 work_dirs
 work_dirs/
-output
-output/
+/output
+/output/
 
 # Env
 uv.lock
