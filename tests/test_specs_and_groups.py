@@ -195,7 +195,7 @@ BASELINE_IMAGE_GEN_QUANT = {
 def test_all_model_types_specs_and_groups(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(registry, "check_transformers_lib_version", lambda **kw: True)
     model_types = registry.list_model_types()
-    assert len(model_types) == 63
+    assert len(model_types) == 73
 
     for model_type in model_types:
         if model_type in KNOWN_SDK_INIT_BLOCKED:
@@ -227,3 +227,91 @@ def test_image_gen_default_quantization_locked() -> None:
             "w8": mod.quantization_options(int8=True),
         }
         assert actual == BASELINE_IMAGE_GEN_QUANT[key], f"{key} quantization_options drifted!"
+
+
+BASELINE_TTS_DEFAULT_QUANT = {
+    "tts.cosyvoice3": {
+        "language": {"bits": 8, "act_bits": 16, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+        "flow": {"bits": 8, "act_bits": 8, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+        "hift": {"bits": 8, "act_bits": 16},
+    },
+    "tts.omnivoice": {
+        "denoiser": {"bits": 8, "act_bits": 8, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+        "codec_head": {"bits": 8, "act_bits": 16},
+        "codec_tail": {"bits": 8, "act_bits": 16},
+    },
+    "tts.qwen3_tts": {
+        "talker": {"bits": 8, "act_bits": 16, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+        "codec_predictor": {"bits": 8, "act_bits": 16, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+        "tokenizer_decoder": {"bits": 8, "act_bits": 16, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+        "tokenizer_encoder": {"bits": 8, "act_bits": 16, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+        "tokenizer_decoder_postprocessor": {"bits": 8, "act_bits": 16},
+    },
+    "tts.vibevoice": {
+        "language_model": {"bits": 8, "act_bits": 16, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+        "diffusion_sampler": {"bits": 8, "act_bits": 16},
+        "acoustic_connector": {"bits": 8, "act_bits": 16},
+        "acoustic_tokenizer.encoder": {"bits": 8, "act_bits": 16},
+        "speech_feedback": {"bits": 8, "act_bits": 16},
+        "acoustic_tokenizer.decoder": {"bits": 8, "act_bits": 16},
+    },
+    "tts.vibevoice.realtime": {
+        "text_model": {"bits": 8, "act_bits": 16, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+        "tts_model": {"bits": 8, "act_bits": 16, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+        "diffusion_sampler": {"bits": 8, "act_bits": 16},
+        "acoustic_connector": {"bits": 8, "act_bits": 16},
+        "acoustic_decoder": {"bits": 8, "act_bits": 16},
+    },
+    "tts.voxcpm2": {
+        "text_llm_base_lm": {"bits": 8, "act_bits": 16, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+        "text_llm_residual_lm": {"bits": 8, "act_bits": 16, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+        "feat_encoder": {"bits": 8, "act_bits": 16, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+        "dit": {"bits": 8, "act_bits": 16, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+        "audio_vae_encoder": {"bits": 8, "act_bits": 16},
+        "audio_vae_decoder": {"bits": 8, "act_bits": 16},
+    },
+}
+
+
+def test_tts_default_quantization_locked() -> None:
+    for key, expected in BASELINE_TTS_DEFAULT_QUANT.items():
+        mod = importlib.import_module(f"tiiny_export.exporters.{key}.craft.specs")
+        assert mod.quantization_options() == expected, f"{key} default quantization_options drifted!"
+
+
+def test_tts_quantization_overrides_and_cli(monkeypatch, tmp_path: Path) -> None:
+    import pytest
+
+    from tiiny_export.cli import build_parser
+    from tiiny_export.core.quantization import parse_quant_groups
+
+    args = build_parser().parse_args(
+        ["--model-type", "cosyvoice3_0.5b_rl", "--weight-bits", "6", "--act-bits", "8", "list-stages"]
+    )
+    assert args.weight_bits == 6
+    assert args.act_bits == 8
+
+    cosy_specs = importlib.import_module("tiiny_export.exporters.tts.cosyvoice3.craft.specs")
+    groups = parse_quant_groups("language=5,attention=7,ffn=4")
+    opts = cosy_specs.quantization_options(quant_groups=groups)
+    assert opts["language"] == {"bits": 5, "act_bits": 16, "attention_bits": 7, "ffn_bits": 4, "head_bits": 5}
+    assert opts["flow"] == {"bits": 8, "act_bits": 8, "attention_bits": 7, "ffn_bits": 4, "head_bits": 8}
+    assert opts["hift"] == {"bits": 8, "act_bits": 16}
+
+    monkeypatch.setattr(registry, "check_transformers_lib_version", lambda **kw: True)
+    with pytest.raises(ValueError, match="weight-bits"):
+        registry.create_exporter(
+            "qwen3_0.6b",
+            project_root=str(tmp_path),
+            work_dir="work",
+            output_dir="out",
+            weight_bits=6,
+        )
+    with pytest.raises(ValueError, match="act-bits"):
+        registry.create_exporter(
+            "qwen3_0.6b",
+            project_root=str(tmp_path),
+            work_dir="work",
+            output_dir="out",
+            act_bits=16,
+        )

@@ -6,7 +6,54 @@ import argparse
 from typing import Any
 
 
-_SUPPORTED_BITS = (4, 8)
+_SUPPORTED_BITS = (4, 5, 6, 7, 8)
+SUPPORTED_WEIGHT_BITS = _SUPPORTED_BITS
+SUPPORTED_ACT_BITS = (8, 16)
+
+
+def resolve_component_quantization(
+    *,
+    components: tuple[str, ...],
+    attention_components: tuple[str, ...] = (),
+    default_weight_bits: int | dict[str, int] = 8,
+    default_act_bits: int | dict[str, int] = 16,
+    weight_bits: int | None = None,
+    act_bits: int | None = None,
+    quant_groups: dict[str, Any] | None = None,
+) -> dict[str, dict[str, int]]:
+    """Resolve per-component SSFP weight and activation bit widths.
+
+    Each model provides its verified default weight/activation bits per component.
+    Explicit ``weight_bits``, ``act_bits``, and ``quant_groups`` override those
+    defaults without altering unspecified components.
+    """
+    if weight_bits is not None and (type(weight_bits) is not int or weight_bits not in SUPPORTED_WEIGHT_BITS):
+        raise ValueError(f"weight_bits must be one of {SUPPORTED_WEIGHT_BITS}, got {weight_bits!r}")
+    if act_bits is not None and (type(act_bits) is not int or act_bits not in SUPPORTED_ACT_BITS):
+        raise ValueError(f"act_bits must be one of {SUPPORTED_ACT_BITS}, got {act_bits!r}")
+
+    allowed = (*components, "attention", "ffn", "mlp") if attention_components else components
+    overrides = resolve_weight_groups(quant_groups, allowed=allowed)
+    if "ffn" in overrides and "mlp" in overrides:
+        raise ValueError("use either the 'ffn' or 'mlp' quant group, not both")
+
+    attn_set = set(attention_components)
+    result: dict[str, dict[str, int]] = {}
+    for component in components:
+        base_default = (
+            default_weight_bits[component] if isinstance(default_weight_bits, dict) else int(default_weight_bits)
+        )
+        act_default = default_act_bits[component] if isinstance(default_act_bits, dict) else int(default_act_bits)
+        bits = overrides.get(component, base_default if weight_bits is None else weight_bits)
+        resolved_act = act_default if act_bits is None else act_bits
+        entry: dict[str, int] = {"bits": bits, "act_bits": resolved_act}
+        if component in attn_set:
+            ffn_override = overrides.get("ffn", overrides.get("mlp"))
+            entry["attention_bits"] = overrides.get("attention", bits)
+            entry["ffn_bits"] = bits if ffn_override is None else ffn_override
+            entry["head_bits"] = bits
+        result[component] = entry
+    return result
 
 
 def resolve_weight_groups(quant_groups: dict[str, Any] | None, *, allowed: tuple[str, ...]) -> dict[str, int]:
@@ -23,7 +70,7 @@ def resolve_weight_groups(quant_groups: dict[str, Any] | None, *, allowed: tuple
             raise ValueError(f"quant group {name!r} must use an SSFP weight schema with bits and optional fp_mode")
         bits = schema.get("bits")
         if type(bits) is not int or bits not in _SUPPORTED_BITS:
-            raise ValueError(f"quant group {name!r} bits must be 4 or 8, got {bits!r}")
+            raise ValueError(f"quant group {name!r} bits must be one of {_SUPPORTED_BITS}, got {bits!r}")
         result[name] = bits
     return result
 
@@ -85,7 +132,7 @@ def resolve_quant_bits(*, int8: bool, quant_groups: dict[str, Any] | None, moe: 
             raise ValueError(f"quant group {name!r} must use fp_mode='ssfp'")
         bits = schema.get("bits")
         if bits not in _SUPPORTED_BITS:
-            raise ValueError(f"quant group {name!r} bits must be 4 or 8, got {bits!r}")
+            raise ValueError(f"quant group {name!r} bits must be one of {_SUPPORTED_BITS}, got {bits!r}")
         return int(bits)
 
     if "ffn" in groups and "mlp" in groups:

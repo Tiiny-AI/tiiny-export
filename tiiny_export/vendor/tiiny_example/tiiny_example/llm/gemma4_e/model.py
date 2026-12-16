@@ -125,9 +125,23 @@ class Gemma4EModel(SessionOwner):
         top_k: int = 0,
         top_p: float = 1.0,
         repetition_penalty: float = 1.0,
+        min_p: float = 0.0,
+        presence_penalty: float = 0.0,
+        frequency_penalty: float = 0.0,
+        seed: int | None = None,
     ) -> tuple[str, dict[str, Any]]:
         """Generate from a prompt, or explicit token and per-layer embeddings."""
-        generation = GenerationConfig(max_new_tokens, temperature, top_k, top_p, repetition_penalty)
+        generation = GenerationConfig(
+            max_new_tokens,
+            temperature,
+            top_k,
+            top_p,
+            repetition_penalty,
+            min_p=min_p,
+            presence_penalty=presence_penalty,
+            frequency_penalty=frequency_penalty,
+            seed=seed,
+        )
 
         total_start = time.perf_counter()
         prompt_ids: torch.Tensor | None = None
@@ -198,6 +212,10 @@ class Gemma4EModel(SessionOwner):
         top_k: int = 0,
         top_p: float = 1.0,
         repetition_penalty: float = 1.0,
+        min_p: float = 0.0,
+        presence_penalty: float = 0.0,
+        frequency_penalty: float = 0.0,
+        seed: int | None = None,
     ) -> tuple[str, dict[str, Any]]:
         if self.vision is None:
             raise ValueError("This package has no vision graph")
@@ -270,6 +288,10 @@ class Gemma4EModel(SessionOwner):
             top_k=top_k,
             top_p=top_p,
             repetition_penalty=repetition_penalty,
+            min_p=min_p,
+            presence_penalty=presence_penalty,
+            frequency_penalty=frequency_penalty,
+            seed=seed,
         )
         stats["vision_seconds"] = vision_seconds
         stats["total_seconds"] = time.perf_counter() - total_start

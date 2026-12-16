@@ -14,6 +14,87 @@ class SamplingTests(unittest.TestCase):
         sampler.reset()
         self.assertEqual(sampler(scores.clone()).item(), 0)
 
+    def test_presence_and_frequency_penalties(self):
+        prompt = torch.tensor([[0, 0, 1]], dtype=torch.long)
+        scores = torch.tensor([4.0, 3.5, 2.0])
+
+        # Presence penalty subtracts 2.5 once from both 0 and 1 -> [1.5, 1.0, 2.0] -> token 2 wins
+        pres = Sampler(temperature=0, presence_penalty=2.5)
+        self.assertEqual(pres(scores, prompt).item(), 2)
+
+        # Frequency penalty subtracts 1.0 * count -> [2.0, 2.5, 2.0] -> token 1 wins
+        freq = Sampler(temperature=0, frequency_penalty=1.0)
+        self.assertEqual(freq(scores, prompt).item(), 1)
+        # Next step: token 1 now has count 2 -> [2.0, 1.5, 2.1] -> token 2 wins
+        scores2 = torch.tensor([4.0, 3.5, 2.1])
+        self.assertEqual(freq(scores2, prompt).item(), 2)
+
+    def test_min_p_filtering(self):
+        # Token 0 has logit 10.0, token 1 has 9.5 (exp(-0.5) ~= 0.606), others have 0.0.
+        # With min_p=0.5, only tokens 0 and 1 survive.
+        scores = torch.tensor([10.0, 9.5, 0.0, 0.0, 0.0])
+        for top_k in (0, 4):
+            sampler = Sampler(temperature=1.0, top_k=top_k, top_p=1.0, min_p=0.5, seed=7)
+            seen = {sampler(scores).item() for _ in range(40)}
+            self.assertEqual(seen, {0, 1})
+
+    def test_seed_reproducibility(self):
+        scores = torch.tensor([1.0, 1.2, 0.9, 1.1, 0.8, 1.05])
+        s1 = Sampler(temperature=0.8, top_k=4, top_p=0.9, min_p=0.05, seed=12345)
+        s2 = Sampler(temperature=0.8, top_k=4, top_p=0.9, min_p=0.05, seed=12345)
+        seq1 = [s1(scores).item() for _ in range(12)]
+        seq2 = [s2(scores).item() for _ in range(12)]
+        self.assertEqual(seq1, seq2)
+
+        s1.reset()
+        seq1_again = [s1(scores).item() for _ in range(12)]
+        self.assertEqual(seq1, seq1_again)
+
+    def test_fp16_and_fp32_penalties_match_reference(self):
+        torch.manual_seed(0)
+        prompt = torch.randint(0, 500, (1, 64), dtype=torch.long)
+        rep, pres, freq = 1.3, 0.5, 0.2
+        for dtype in (torch.float16, torch.float32):
+            scores = torch.randn(1, 500, dtype=dtype) * 2.0
+            sampler = Sampler(
+                temperature=0.0,
+                repetition_penalty=rep,
+                presence_penalty=pres,
+                frequency_penalty=freq,
+            )
+            counts: dict[int, int] = {}
+            for tok in prompt.reshape(-1).tolist():
+                counts[tok] = counts.get(tok, 0) + 1
+            for _ in range(8):
+                ref = scores[0].float().clone()
+                for tok, cnt in counts.items():
+                    v = ref[tok]
+                    v = v * rep if v < 0 else v / rep
+                    ref[tok] = v - pres - freq * cnt
+                expected = int(ref.argmax().item())
+                actual = int(sampler(scores, prompt).item())
+                self.assertEqual(actual, expected)
+                counts[actual] = counts.get(actual, 0) + 1
+
+    def test_top_p_matches_full_vocab_distribution(self):
+        from transformers import TopPLogitsWarper
+
+        torch.manual_seed(0)
+        logits = torch.randn(500, dtype=torch.float32)
+        p_ref = torch.softmax(TopPLogitsWarper(0.8)(None, logits.unsqueeze(0)), dim=-1)[0]
+        support_ref = set(torch.nonzero(p_ref > 0, as_tuple=False).reshape(-1).tolist())
+
+        sampler = Sampler(temperature=1.0, top_k=0, top_p=0.8, seed=42)
+        samples = 20000
+        emp = torch.zeros_like(p_ref, dtype=torch.float64)
+        for _ in range(samples):
+            emp[sampler(logits).item()] += 1.0
+        emp /= samples
+
+        support_emp = set(torch.nonzero(emp > 0, as_tuple=False).reshape(-1).tolist())
+        self.assertEqual(support_emp - support_ref, set())
+        self.assertLess(float((emp - p_ref.double()).abs().max().item()), 0.005)
+
 
 class GenerationTests(unittest.TestCase):
     def test_config(self):
@@ -23,6 +104,8 @@ class GenerationTests(unittest.TestCase):
             {"temperature": -1},
             {"top_k": -1},
             {"top_p": 0},
+            {"min_p": -0.1},
+            {"min_p": 1.1},
             {"max_new_tokens": 0},
             {"repetition_penalty": 0},
         ):
