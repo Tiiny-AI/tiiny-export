@@ -96,9 +96,8 @@ follow the Python naming rules below.
 Keep the file minimal: one key per decision the runtime cannot recover from the package -
 which artifact to load, which policy to apply, which sizes to allocate. Do not copy graph
 ABI (input or output names, shapes, dtypes) into it, and do not store prose, notes or
-naming templates; both drift on the next re-export and cannot be validated. R7 in the
-`exporter-porting-style` skill is the full rule, including the exception for loaders that
-cannot parse the graph.
+naming templates; both drift on the next re-export and cannot be validated. R5 in the
+`exporter-porting-style` skill is the full rule, including the runtime-matching requirement.
 
 ## Python Identifiers
 
@@ -222,7 +221,7 @@ per-layer embeddings) are exported as `.safetensors` files and declared in `spec
   family and every config builder reads it with `safetensors.torch.load_file`.
 - An asset is a table the runtime indexes by row: embedding, codebook, speaker, positional or
   timestep table. Weights consumed by a matmul, conv or norm (Linear/Conv/LayerNorm scale) mean a
-  component is missing from the graph; ask before publishing them. The full rule is R6 in the
+  component is missing from the graph; ask before publishing them. The full rule is R4 in the
   `exporter-porting-style` skill.
 - Fold any runtime-required scaling into the saved table (Gemma 4), and keep graph weights
   untouched. Deleting or renaming an asset requires the matching runtime change.

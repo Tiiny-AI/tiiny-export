@@ -1,0 +1,4 @@
+interface:
+  display_name: "XH2 Performance Optimization"
+  short_description: "XH2 ASIC profiling, bottleneck triage, and speedup verification"
+  default_prompt: "Use $xh2-performance-optimization to profile XH2 ASIC bottlenecks and validate optimization speedups."

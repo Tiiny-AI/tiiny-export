@@ -27,12 +27,14 @@ This file is the entry point: task routing, hard rules, and commands. The rules 
 | Phase | Skill | Load when |
 |---|---|---|
 | Design | `model-export-planning` | Start, port or refactor an exporter; split runtime, CPU ONNX, and native Craft NPU components; design CraftBuildGroup buckets, tiling, quantization config, assets, or runtime `config.json` |
-| Build | `craft-graph-authoring` | Implement or review `<model>/craft/{model,graph,weights,export,specs}.py`: `tiiny_craft` layers, `CraftBuildGroup` schedules, shared KV/state caches, `CraftWeightResolver` / `TensorTransform`, and `QuantPrecision` |
-| Build | `exporter-porting-style` | Write or review any file under `tiiny_export/exporters/<family>/<model>/`: enforce R1–R6 (directory isolation, thin orchestration, Craft-only NPU path, safetensors assets, minimal `config.json`, fixed quantization defaults) |
-| Build | `npu-vector-alignment` | Non-64-aligned RoPE/rotary dims, awkward binary/reduce shapes (96, 100, 12, prime tails), RVV tail kernels, depthwise quant grouping, or aligning weights/embeddings/buckets at export time via `TensorTransform` |
-| Diagnose | `export-debugging` | Craft compile/lowering failures, `CraftWeightResolver` / `TensorTransform` mismatches, `ports.json` or KV/state cache errors, shape mismatches, NaN/Inf, numerical mismatches vs HF checkpoints, quantization drops, or broken runtime `config.json` paths |
+| Design / Build | `xh2-hardware-and-ops` | Understand XH2 hardware engines (TE/VP/NL/DMA/RVV, `VP_RVV_LOCK`, 4 MiB/tile SM), `SATURATE` (`±65504`, `isfinite` caveats) and double-`-65504` mask semantics, RVV-only ops (`Gather`/`Scatter`/bitwise/logical/`CumSum`), native `tiiny_craft` op limits, or non-64-aligned dims |
+| Build | `craft-graph-authoring` | Implement or review `<model>/craft/{model,graph,weights,export,specs}.py`: `@program`/`@component` vs `GraphBuilder`, RAII modules, `CraftBuildGroup` schedules, shared KV/state caches, and `CraftWeightResolver` / `TensorTransform` |
+| Build | `exporter-porting-style` | Write or review any file under `tiiny_export/exporters/<family>/<model>/`: enforce normative R1–R8 (isolation, SDK-free boundaries, Craft-only NPU, safetensors assets, minimal `config.json`, locked quant defaults, graph style/cache hygiene, ASIC-first validation) |
+| Tune | `xh2-precision-tuning` | Diagnose quantization drops, FP16 overflow/underflow, or outlier channels using zero-graph-cost XH2 remedies (Q/K scaling, norm-folded range scaling, AdaLN folding) without blanket 16-bit fallbacks |
+| Optimize | `xh2-performance-optimization` | Optimize slow XH2 ASIC execution in strict top-down order using `tiiny_runtime` and Craft diagnostics: runtime/host boundary (`Wall` vs H2D/D2H vs `kernel_seconds`, device-resident state, slice transfers) first -> computation graph fusion/alignment/bit-width/tiling (`preferred_static_attention_config`) second -> single-block/op ASIC isolation and `output.codegen.json` inspection last |
+| Diagnose | `export-debugging` | Craft compile/lowering failures, `CraftWeightResolver` mismatches, `ports.json` or KV/state cache errors, shape mismatches, NaN/Inf, numerical diffs, or running ASIC-first verification (never defaulting to slow ISIM) |
 
-Each skill lives at `.agents/skills/<name>/SKILL.md`. `exporter-porting-style` is normative for the porting rules R1–R6; the other skills are entry points that link into [docs/exporter/](docs/exporter/README.md). Load every skill that applies — planning + craft-graph-authoring + alignment is a normal combination.
+Each skill lives at `.agents/skills/<name>/SKILL.md`. `exporter-porting-style` is normative for porting rules R1–R8, `xh2-hardware-and-ops` owns XH2 architecture/alignment/operator boundaries, `xh2-precision-tuning` owns precision discipline, `xh2-performance-optimization` owns ASIC profiling and speedup loops, and `export-debugging` owns ASIC-first verification; all skills link into [docs/exporter/](docs/exporter/README.md) and `vendor/tiiny_craft/`. Load every skill that applies — planning + `xh2-hardware-and-ops` + `craft-graph-authoring` + `exporter-porting-style` is a normal combination.
 
 ## 2. Repository Map
 
@@ -44,12 +46,12 @@ Each skill lives at `.agents/skills/<name>/SKILL.md`. `exporter-porting-style` i
 | `tiiny_export/exporters/common/` | Shared infra: `component_spec.py` (`ComponentSpec`, `ArtifactRegistry`), `component_pipeline.py` (`BaseComponentPipelineExporter`), `text_exporter.py`, `vision_language_exporter.py`, `runtime_config.py`, `craft/` | per-model special cases |
 | `tiiny_export/core/` | Pipeline runner, postprocess copy, diagnostics, display, progress, memory cleanup | model semantics |
 | `tiiny_export/exporters/<family>/<model>/` | One exporter per model family: `exporter.py`, `specs.py`, `config_builder.py`, `craft/` | cross-family shared policy |
-| `.agents/skills/` | Task entry points: one `SKILL.md` per task, plus the normative porting rules | duplicated docs or model logic |
+| `.agents/skills/` | Task skills (`SKILL.md` + `references/`): normative porting rules R1–R8, XH2 architecture & op selection, precision tuning, performance optimization, and ASIC-first debugging | duplicated docs or model logic |
 | `tiiny_export/vendor/` | `tiiny_craft` and `tiiny_example` | project changes — see section 5 |
 | `docs/` | Maintained documentation tree (see `docs/README.md`) | duplicated source of truth |
 | `work_dirs/`, `output/` | Generated export and package output (gitignored) | committed files |
 
-Model families under `tiiny_export/exporters/`: `llm`, `ocr`, `embedding`, `image_gen`.
+Model families under `tiiny_export/exporters/`: `llm`, `ocr`, `embedding`, `image_gen`, `tts`.
 
 Target layout for a model family: `exporter.py` (orchestration only), `specs.py` (topology, buckets, compile options, `ComponentSpec` list), `config_builder.py` (runtime config from `ArtifactRegistry`), and `craft/` (`model.py`, `graph.py`, `weights.py`, `export.py`, `specs.py`). Small exporters keep the same conceptual boundaries with fewer files — do not create empty directories.
 
@@ -60,11 +62,12 @@ Target layout for a model family: `exporter.py` (orchestration only), `specs.py`
 3. **Craft-only NPU path.** Every NPU component exports through `craft/` (`CraftBuildGroup` / `CraftBundle`). Do not reintroduce HMONNX/HMCC/`xhquant` dependencies; CPU-only ONNX helpers (`kind="cpu_onnx"`) must stay free of `xhquant`.
 4. **Explicit graph & port ABI.** Every Craft graph input, output, and shared cache port must be declared explicitly and match its emitted `ports.json` and `config.json` contract.
 5. **Manifest is authoritative.** Every stage updates `artifacts.json` (active HMM paths, weight packages, Craft metadata). Never hand-edit it. `package` requires a complete manifest and must fail explicitly on a partial one.
-6. **NPU vector width is 64.** Fix alignment where a tensor is *produced* (weights via `TensorTransform`, embeddings, buckets, host buffers), not where it is consumed, and never by adding a standalone `Pad`/`Concat`/`Slice` purely to align. See `npu-vector-alignment`.
+6. **NPU vector width is 64.** Fix alignment where a tensor is *produced* (weights via `TensorTransform`, embeddings, buckets, host buffers), not where it is consumed, and never by adding a standalone `Pad`/`Concat`/`Slice` purely to align. See `xh2-hardware-and-ops`.
 7. **Honest ABI changes.** Any shape or layout change caused by export-time work must be published in the runtime `config.json` and accompanied by the matching runtime update in the same change. Graph and runtime must never disagree silently.
 8. **Change style.** Prefer direct, sequential code and narrow explicit fixes; extract a helper only for real cross-call-site reuse, stateful behavior or logic worth isolated validation. Comment only non-obvious graph or ordering constraints. Formatting: `ruff`, line length 120, lint rules `E`, `F`, `I`.
-9. **Validate before claiming done.** Verify Craft IR/ports, weight bindings, and numerical outputs against the source checkpoint on the affected component and every affected bucket/profile. Prefer the smallest reproducing check, then rerun the failing stage, then the full path.
-10. **Porting style gate.** Before editing a file under an exporter model directory, run the `exporter-porting-style` pre-check; before reporting the change done, run its post-check over the diff. A new R1–R6 violation blocks the change; pre-existing violations are fixed in the files you touch and left alone elsewhere.
+9. **Validate ASIC-first before claiming done.** Verify Craft IR/ports and weight bindings, check topology/semantics quickly in `craft.Session`, and validate quantized numerics directly on **XH2 ASIC** against the source checkpoint on every affected bucket/profile. Never default to the slow ISIM simulator for routine operator/graph iteration when XH2 ASIC is accessible (see `export-debugging`).
+10. **Porting style gate.** Before editing a file under an exporter model directory, run the `exporter-porting-style` pre-check; before reporting the change done, run its post-check over the diff. A new R1–R8 violation blocks the change; pre-existing violations are fixed in the files you touch and left alone elsewhere.
+11. **Precision discipline (no blanket 16-bit fallback).** Preserve default W4/W8 + SEFP8 (`A8`) + HMFP8 KV contracts. Never blanket-escalate activations or KV caches to 16-bit for minor numerical diffs; exhaust bug checks, real ASIC task evaluation, and zero-graph-cost XH2 remedies in `xh2-precision-tuning` first.
 
 ## 4. Human Approval Required
 

@@ -1,4 +1,4 @@
 interface:
   display_name: "Model Export Planning"
-  short_description: "Plan Craft model export components and buckets"
-  default_prompt: "Use $model-export-planning to plan a tiiny_export Craft model export."
+  short_description: "Plan Craft exporter component splits, buckets, tiling, and runtime ABI"
+  default_prompt: "Use $model-export-planning to design the component split, buckets, and config contract for this exporter."

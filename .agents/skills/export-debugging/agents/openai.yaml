@@ -1,4 +1,4 @@
 interface:
   display_name: "Export Debugging"
-  short_description: "Debug tiiny_export Craft export and accuracy issues"
-  default_prompt: "Use $export-debugging to diagnose a tiiny_export Craft export or runtime contract failure."
+  short_description: "Debug Craft exports and verify directly on XH2 ASIC"
+  default_prompt: "Use $export-debugging to isolate Craft export failures and verify fixes on XH2 ASIC first."

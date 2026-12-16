@@ -1,0 +1,4 @@
+interface:
+  display_name: "XH2 Hardware and Ops"
+  short_description: "XH2 NPU architecture, 64-element alignment, and tiiny_craft op selection"
+  default_prompt: "Use $xh2-hardware-and-ops to align tensors/layouts for XH2 and select supported tiiny_craft operators."

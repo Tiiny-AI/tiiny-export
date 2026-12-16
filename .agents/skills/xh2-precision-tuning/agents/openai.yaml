@@ -1,0 +1,4 @@
+interface:
+  display_name: "XH2 Precision Tuning"
+  short_description: "XH2 low-bit numerical remedies without blanket 16-bit fallbacks"
+  default_prompt: "Use $xh2-precision-tuning to fix quantization or FP16 range errors using zero-cost XH2 remedies before any precision escalation."
