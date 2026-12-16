@@ -12,6 +12,7 @@
 #include "direct/layout.hpp"
 #include "direct/logging.hpp"
 #include "direct/mapped_file.hpp"
+#include "direct/odirect_reader.hpp"
 #include "direct/weight_package.hpp"
 #include "direct/weight_store.hpp"
 
@@ -360,7 +361,67 @@ public:
         return result;
     }
 
-    void install(const std::shared_ptr<PyWeightManager> &manager, const py::object &hashes_obj = py::none()) {
+    // Installs `entries` (sorted by file_offset) through 4 KiB-windowed O_DIRECT reads.
+    // Returns false without side effects when O_DIRECT is unavailable.
+    static bool install_odirect(const std::shared_ptr<direct::WeightStore> &store,
+                                const std::vector<direct::WeightEntry> &entries, const std::filesystem::path &bin_path,
+                                size_t file_size) {
+        namespace od = direct::odirect;
+        constexpr size_t MAX_WINDOW_BYTES = 256ULL * 1024ULL * 1024ULL;
+
+        auto file = od::DirectFile::open(bin_path);
+        if (!file) {
+            return false;
+        }
+        std::vector<od::Window> windows;
+        std::string plan_error;
+        if (!od::plan_windows<direct::WeightEntry>(entries, file_size, MAX_WINDOW_BYTES, windows, plan_error)) {
+            throw StatusError(fmt::format("{}: {}", plan_error, bin_path.string()));
+        }
+
+        direct::Xh2aError err;
+        std::string read_error;
+        {
+            py::gil_scoped_release release;
+            od::AlignedBuffer buffer;
+            std::vector<direct::HostWeight> batch;
+            for (const auto &window : windows) {
+                const size_t span = static_cast<size_t>(window.end - window.start);
+                if (!buffer.reserve(span)) {
+                    read_error = "failed to allocate aligned read buffer";
+                    break;
+                }
+                uint64_t required_end = 0;
+                for (size_t i = window.first; i < window.last; ++i) {
+                    required_end = std::max<uint64_t>(required_end, entries[i].file_offset + entries[i].size);
+                }
+                if (!file->read(buffer.data(), window.start, window.end, required_end)) {
+                    read_error = "O_DIRECT read of weight binary failed";
+                    break;
+                }
+                batch.clear();
+                for (size_t i = window.first; i < window.last; ++i) {
+                    batch.push_back(direct::HostWeight{
+                        .hash       = entries[i].hash,
+                        .data       = buffer.data() + (entries[i].file_offset - window.start),
+                        .size_bytes = entries[i].size,
+                    });
+                }
+                err = store->install_group(batch, 64);
+                if (!err.ok()) {
+                    break;
+                }
+            }
+        }
+        if (!read_error.empty()) {
+            throw StatusError(fmt::format("{}: {}", read_error, bin_path.string()));
+        }
+        check_ok(err);
+        return true;
+    }
+
+    void install(const std::shared_ptr<PyWeightManager> &manager, const py::object &hashes_obj = py::none(),
+                 bool use_odirect = false) {
         if (!package_) {
             throw StatusError("WeightPackage is closed");
         }
@@ -397,6 +458,9 @@ public:
         const std::filesystem::path bin_path = package_->binary_path();
         require_file_exists(bin_path);
         const size_t file_size = static_cast<size_t>(std::filesystem::file_size(bin_path));
+        if (use_odirect && install_odirect(manager->store(), entries, bin_path, file_size)) {
+            return;
+        }
         direct::ReadOnlyFile file(bin_path);
         if (file.get() < 0) {
             throw StatusError(fmt::format("failed to open weight binary: {}", bin_path.string()));
@@ -1029,7 +1093,8 @@ PYBIND11_MODULE(_xh2_direct, m) {
     py::class_<PyWeightPackage>(m, "WeightPackage")
         .def(py::init<const std::string &>(), py::arg("manifest_path"))
         .def_property_readonly("hashes", &PyWeightPackage::hashes)
-        .def("install", &PyWeightPackage::install, py::arg("weight_manager"), py::arg("hashes") = py::none())
+        .def("install", &PyWeightPackage::install, py::arg("weight_manager"), py::arg("hashes") = py::none(),
+             py::arg("use_odirect") = false)
         .def("uninstall", &PyWeightPackage::uninstall, py::arg("weight_manager"), py::arg("hashes") = py::none())
         .def("close", &PyWeightPackage::close)
         .def("__enter__", [](PyWeightPackage &self) -> PyWeightPackage & { return self; })
