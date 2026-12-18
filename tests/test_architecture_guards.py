@@ -8,7 +8,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXPORTERS_ROOT = REPO_ROOT / "tiiny_export" / "exporters"
-FAMILIES = ("llm", "ocr", "embedding", "image_gen")
+FAMILIES = ("llm", "ocr", "embedding", "image_gen", "tts", "asr")
 SDK_FREE_FILES = ("specs.py", "craft/specs.py", "config_builder.py", "exporter.py")
 FORBIDDEN_SDK_IMPORTS = {"tiiny_ir", "tiiny_craft", "mlir_hmcc", "torch"}
 FORBIDDEN_LEGACY_IMPORTS = {"xhquant", "xhquanttool", "BaseModelExporter", "BaseSimpleExporter", "DynamicModule"}

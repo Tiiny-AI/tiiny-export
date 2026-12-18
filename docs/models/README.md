@@ -40,6 +40,20 @@ Pages are organized by exporter family. Types in one family share implementation
 - [HiDream O1 Image Dev](image-gen/hidream_o1_image.md): denoiser, reference denoiser, and Qwen3-VL vision encoder export
 - [SenseNova U1 / U1.5](image-gen/sensenova.md): multimodal image/prompt/text LLM and pixel-head export
 - [Qwen Image 2.1](image-gen/qwenimage21.md): cached conditioning/denoising DiT, Qwen3-VL text/vision, and VAE export
+- [Text-to-Speech (TTS)](tts/README.md)
+- [OmniVoice](tts/omnivoice.md): masked generative denoiser, DAC codec head/tail, and reference audio encoder export
+- [Qwen3-TTS](tts/qwen3_tts.md): CustomVoice, VoiceDesign, and Base voice-cloning codec/vocoder export
+- [CosyVoice3 RL](tts/cosyvoice3.md): Qwen2 RL language model, multi-bucket CFG flow, and causal HiFT vocoder export
+- [VibeVoice 1.5B](tts/vibevoice.md): autoregressive language model, diffusion head, and streaming acoustic codec export
+- [VibeVoice Realtime 0.5B](tts/vibevoice_realtime.md): interleaved streaming text/TTS decoder, diffusion head, and acoustic decoder export
+- [VoxCPM2](tts/voxcpm2.md): dual base/residual MiniCPM4 LM, feature encoder, DiT, and causal AudioVAE v2 export
+- [Automatic Speech Recognition (ASR)](asr/README.md)
+- [Qwen3-ASR and ForcedAligner](asr/qwen3_asr.md): bucketed audio encoder and Qwen3 decoder / non-causal forced aligner export
+- [Whisper Large-v3-Turbo](asr/whisper_large_v3_turbo.md): CPU ONNX conv stem and Craft encoder/decoder export
+- [Fun-ASR-Nano](asr/funasr_nano.md): SenseVoice LFR+SANM audio encoder and Qwen3 text decoder export (`funasr_nano`, `funasr_nano_mlt`)
+- [Parakeet-TDT 0.6B v3](asr/parakeet_tdt.md): dynamic CPU ONNX mel frontend, FastConformer encoder buckets, and TDT decoder-joint export
+- [MOSS-Transcribe-Diarize](asr/moss_transcribe_diarize.md): Whisper conv/transformer audio tower and speaker-diarized Qwen3 decoder export
+- [Nemotron 3.5 Transcribe 30B-A4B](asr/nemotron3_5_transcribe.md): ASR/diarization encoders, fusion, CTC timestamp head, and hybrid Mamba-2/MoE/MTP decoder export
 
 Each Craft build group compiles its declared buckets into HMM graphs, `ports.json`, and unified weight packages. CPU ONNX components are copied as ONNX artifacts when declared;
 runtime components supply package assets. Stage tables identify graph components, and package assets are listed separately.

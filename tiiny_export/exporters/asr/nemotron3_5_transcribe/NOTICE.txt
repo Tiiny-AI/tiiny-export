@@ -1,0 +1,57 @@
+Nemotron 3.5 Transcribe standalone export adapters
+
+Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+Referenced NeMo source files: Apache License, Version 2.0.
+Retained license: LICENSE.nemo.txt.
+Comparison revision: cf724ac337d1ebc7d0dda1e23fb80916f52927a5
+The following hashes describe the local reference files, including any local changes.
+
+nemo/collections/asr/modules/transformer_encoder.py
+SHA-256: 9df7cddd0a50ef0e8c78093644fb15987466475194380988e355bb241c4515dc
+nemo/collections/asr/modules/parallel_expert_encoder.py
+SHA-256: 251e3b4bc2cba7d303c287a822bcff4d8cb94dc548efd50352c809b04522f76a
+nemo/collections/asr/modules/sortformer_modules.py
+SHA-256: ead9804248b45153a1abfbe54ba67fab3c1d418da904f025ade5500168e7ee7c
+nemo/collections/asr/parts/preprocessing/features.py
+SHA-256: 5cbc7b5eff0c2e57c4d9e548e5abc33b8c20078e48661faba9f5872c123d4321
+nemo/collections/tts/modules/nemotron_h_decoder.py
+SHA-256: c9988fcc5507bc7fc018bb5438ca0339868d5c219ebe5f50902f163511feee39
+
+Adapted and duplicated files: native/audio.py, native/blocks.py, native/network.py,
+native/loading.py, native/decoder.py, native/mtp.py, runtime.py, assets.py, and the
+compiler replacements under wrappers/replacements/.
+Changes: explicit static tensor interfaces, selective safetensors loading, CPU
+feature/speaker helpers and isolated compiler replacements. CTC head export is implemented; runtime text-to-frame alignment is not implemented.
+The dense decoder, Mamba input/output, scan, attention and network equations are
+duplicated locally from the Apache-2.0 Nemotron-H exporter instead of imported;
+see NOTICE.nemotron-h.txt and LICENSE.transformers.txt for their source attribution.
+Checkpoint terms: original LICENSE, THIRD_PARTY_NOTICES.md and licenses/ copied
+from the supplied checkpoint; checkpoint revision not recorded locally.
+
+Streaming additions: contextual ParallelExpertEncoder window scheduling, raw
+stacked-mel speaker memory, and learned-silence replacement after repeated
+projection. CPU FIFO/compression reuses tiiny_example/audio/nemotron3_diarization/
+state.py with its retained NeMo Apache-2.0 attribution.
+
+MTP additions: native/mtp.py and compiler replacements implement one reusable
+attention/MoE predictor, compact valid teacher-pair prefill with attention-only features, and a merged graph
+running full MTP proposal/vocabulary computation before two-position target verification with explicit recurrent checkpoints. Architecture and feature placement were checked
+against NVIDIA NeMo Automodel (Apache-2.0), revision
+e1922f9596e8fee876d8348a731908f647893dc1.
+Reference: https://github.com/NVIDIA-NeMo/Automodel/tree/e1922f9596e8fee876d8348a731908f647893dc1/nemo_automodel/components/models/nemotron_v3
+mtp.py SHA-256: d17995d883fe2bcfe7fde5fc87cc70cab16497875b5677fb80162f198d079147
+model.py SHA-256: 67959782eb39b131759b22a920dacf1794789ee4b8068fd4e212beccef2f3e0a
+
+Timestamp additions: native/timestamp.py and wrappers/timestamp.py adapt the
+CTC upsampling/residual Transformer/classifier path with explicit inputs,
+constant RoPE, aligned head/vocabulary weight rewrites and FP32 LayerNorm.
+Copyright 2026 The HuggingFace Inc. team. All rights reserved. Apache-2.0.
+Retained license: LICENSE.transformers.txt (copied separately by packaging).
+Comparison source:
+https://github.com/huggingface/transformers/blob/f262a8cdaae8d78ab5bf57c6fa41a0db6ca01a34/src/transformers/models/nemotron3_5_transcribe/modeling_nemotron3_5_transcribe.py
+SHA-256: 0f9e72da8cbf5d452786566321b77a919be70aaaa66c1cf9025cd1b058a691ec
+The validation diagnostic executes selected original equations from an explicit
+local copy of that source. Export and runtime do not import the diagnostic.
+
+Timestamp runtime additions: independent CPU CTC Viterbi alignment, global center-window
+assembly and thresholded speaker reporting; no official boundary interpolation is copied.
