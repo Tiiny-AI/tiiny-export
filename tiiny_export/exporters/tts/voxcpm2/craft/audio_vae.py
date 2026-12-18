@@ -700,12 +700,14 @@ class VoxCPM2VAEConcatFour(nn.Model):
         return concat((a, b, c, d), dim=1)
 
 
-def _pack_vae_states(builder: GraphBuilder, graph: tir.GraphBuilder, states: list[tir.Value]) -> tir.Value:
+def _pack_vae_states(
+    builder: GraphBuilder, graph: tir.GraphBuilder, states: list[tir.TensorHandle]
+) -> tir.TensorHandle:
     acc = list(states)
     pair_stage = builder.stage(VoxCPM2VAEConcatPair(), prefix="")
     four_stage = builder.stage(VoxCPM2VAEConcatFour(), prefix="")
     while len(acc) > 1:
-        nxt: list[tir.Value] = []
+        nxt: list[tir.TensorHandle] = []
         count = len(acc) // 4 * 4
         for i in range(0, count, 4):
             nxt.append(graph.call(four_stage, acc[i], acc[i + 1], acc[i + 2], acc[i + 3]))

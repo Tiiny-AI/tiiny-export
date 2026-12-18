@@ -106,7 +106,7 @@ dependencies = [
 [project.optional-dependencies]
 cpu = ["torch>=2.4,<3", "torchvision>=0.19", "torchaudio>=2.4,<3"]
 cuda = ["torch>=2.4,<3", "torchvision>=0.19", "torchaudio>=2.4,<3"]
-env = ["tiiny-export-env>=0.1.0"]
+env = ["tiiny-export-env>=0.2.0"]
 dev = [
     "ruff>=0.11",
     "black",
