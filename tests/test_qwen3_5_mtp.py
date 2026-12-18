@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from pathlib import Path
 
 import numpy as np
@@ -633,7 +634,13 @@ def test_tier1_verify_linear_matches_decode_and_mtp_matches_pytorch() -> None:
     assert cos_l.item() > 0.9999, f"MTP logits cosine too low: {cos_l.item()}"
 
 
-@pytest.mark.skipif(not Path("/data/model/Qwen3.5-9B/config.json").is_file(), reason="local Qwen3.5-9B absent")
+_QWEN35_9B_MODEL_DIR = os.environ.get("TIINY_EXPORT_QWEN35_9B_MODEL_DIR", "").strip()
+
+
+@pytest.mark.skipif(
+    not _QWEN35_9B_MODEL_DIR or not (Path(_QWEN35_9B_MODEL_DIR) / "config.json").is_file(),
+    reason="set TIINY_EXPORT_QWEN35_9B_MODEL_DIR to a local Qwen3.5-9B checkpoint to run real-weight parity",
+)
 def test_tier1_real_qwen35_9b_mtp_matches_pytorch() -> None:
     import tiiny_ir as tir
     from safetensors import safe_open
@@ -643,7 +650,7 @@ def test_tier1_real_qwen35_9b_mtp_matches_pytorch() -> None:
     from tiiny_export.exporters.llm.qwen3_5.craft.model import CachePorts, Qwen35CraftConfig
     from tiiny_export.exporters.llm.qwen3_5.craft.weights import Qwen35WeightResolver, RopeTable
 
-    model_dir = Path("/data/model/Qwen3.5-9B")
+    model_dir = Path(_QWEN35_9B_MODEL_DIR)
     cfg = Qwen35CraftConfig.from_model_dir(model_dir)
     cfg.validate(
         context_length=256,
