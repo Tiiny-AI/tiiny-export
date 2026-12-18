@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
@@ -59,6 +60,40 @@ class GDNCachePorts(Generic[T]):
     state: T
 
 
+REQUIRED_MTP_WEIGHT_KEYS: tuple[str, ...] = (
+    "mtp.pre_fc_norm_embedding.weight",
+    "mtp.pre_fc_norm_hidden.weight",
+    "mtp.fc.weight",
+    "mtp.layers.0.input_layernorm.weight",
+    "mtp.layers.0.self_attn.q_proj.weight",
+    "mtp.layers.0.self_attn.k_proj.weight",
+    "mtp.layers.0.self_attn.v_proj.weight",
+    "mtp.layers.0.self_attn.o_proj.weight",
+    "mtp.layers.0.self_attn.q_norm.weight",
+    "mtp.layers.0.self_attn.k_norm.weight",
+    "mtp.layers.0.post_attention_layernorm.weight",
+    "mtp.layers.0.mlp.gate_proj.weight",
+    "mtp.layers.0.mlp.up_proj.weight",
+    "mtp.layers.0.mlp.down_proj.weight",
+    "mtp.norm.weight",
+)
+
+
+def checkpoint_tensor_keys(model_dir: str | Path) -> set[str]:
+    """Read tensor keys from safetensors index or header without loading payloads."""
+    root = Path(model_dir)
+    index_path = root / "model.safetensors.index.json"
+    if index_path.is_file():
+        return set(json.loads(index_path.read_text(encoding="utf-8")).get("weight_map", ()))
+    single_path = root / "model.safetensors"
+    if single_path.is_file():
+        with single_path.open("rb") as stream:
+            header_len = int.from_bytes(stream.read(8), "little")
+            header = json.loads(stream.read(header_len).decode("utf-8"))
+        return {key for key in header if key != "__metadata__"}
+    return set()
+
+
 @dataclass(frozen=True)
 class Qwen35CraftConfig:
     hidden_size: int
@@ -82,6 +117,8 @@ class Qwen35CraftConfig:
     linear_value_head_dim: int
     linear_conv_kernel_dim: int
     full_attention_interval: int
+    mtp_num_hidden_layers: int = 0
+    mtp_use_dedicated_embeddings: bool = False
 
     @classmethod
     def from_model_dir(cls, model_dir: str | Path) -> "Qwen35CraftConfig":
@@ -120,9 +157,19 @@ class Qwen35CraftConfig:
             linear_value_head_dim=int(text.linear_value_head_dim),
             linear_conv_kernel_dim=int(text.linear_conv_kernel_dim),
             full_attention_interval=int(getattr(text, "full_attention_interval", 4)),
+            mtp_num_hidden_layers=int(getattr(text, "mtp_num_hidden_layers", 0) or 0),
+            mtp_use_dedicated_embeddings=bool(getattr(text, "mtp_use_dedicated_embeddings", False)),
         )
 
-    def validate(self, *, context_length: int, sequence_lengths: tuple[int, ...]) -> None:
+    def validate(
+        self,
+        *,
+        context_length: int,
+        sequence_lengths: tuple[int, ...],
+        mtp_num_draft_tokens: int = 0,
+        mtp_sequence_lengths: tuple[int, ...] = (),
+        model_dir: str | Path | None = None,
+    ) -> None:
         problems: list[str] = []
         if self.hidden_act != "silu":
             problems.append(f"hidden_act={self.hidden_act!r}")
@@ -147,10 +194,34 @@ class Qwen35CraftConfig:
             problems.append("only conv kernel 4 is described")
         if not sequence_lengths:
             problems.append("at least one sequence length is required")
+        allowed_lengths: set[int] = {1, 256}
+        if mtp_num_draft_tokens < 0:
+            problems.append("mtp_num_draft_tokens must be nonnegative")
+        elif mtp_num_draft_tokens > 0:
+            verify_len = mtp_num_draft_tokens + 1
+            if verify_len >= 64:
+                problems.append("MTP verify length must be < 64")
+            allowed_lengths.add(verify_len)
+            if self.mtp_num_hidden_layers < 1:
+                problems.append("checkpoint config has mtp_num_hidden_layers < 1")
+            if self.mtp_use_dedicated_embeddings:
+                problems.append("dedicated MTP embeddings are not supported")
+            if not mtp_sequence_lengths:
+                problems.append("mtp_sequence_lengths is required when MTP is enabled")
+            for mtp_len in mtp_sequence_lengths:
+                if mtp_len < 1 or mtp_len > context_length:
+                    problems.append(f"invalid MTP sequence length {mtp_len}")
+            if model_dir is not None:
+                keys = checkpoint_tensor_keys(model_dir)
+                missing = [key for key in REQUIRED_MTP_WEIGHT_KEYS if key not in keys]
+                if missing:
+                    problems.append(
+                        f"checkpoint is missing {len(missing)} required MTP weight(s), e.g. {missing[:3]}"
+                    )
         for length in sequence_lengths:
-            if length not in (1, 256):
-                problems.append("this craft graph supports sequence lengths 1 and 256")
-            if length == 256 and length % 64:
+            if length not in allowed_lengths:
+                problems.append(f"this craft graph supports sequence lengths {sorted(allowed_lengths)}")
+            if length >= 64 and length % 64:
                 problems.append("prefill sequence length must be a multiple of 64")
             if length > context_length:
                 problems.append("sequence length exceeds context")
@@ -334,7 +405,7 @@ class Qwen35LinearAttention(nn.Module):
         self.dt_bias = nn.Parameter((self.num_v_heads,))
         self.chunk_scale = 1.0 / math.sqrt(self.k_dim)
         self.norm_l2 = Normalization(p=2, dim=-1, eps=5e-5)
-        if sequence_length == 1:
+        if sequence_length < 64:
             self.recurrent_scan = GDRRecurrentScan()
             self.chunk_inverse = None
             self.chunk_scan = None
@@ -411,15 +482,107 @@ class Qwen35LinearAttention(nn.Module):
         output = mul(self.out_proj.forward(core), mask)
         return output, cache_out, new_state
 
+    def _verify_forward(
+        self,
+        hidden: Tensor,
+        ports: GDNCachePorts[Tensor],
+        linear_mask: Tensor,
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+        """Single-pass WY Gated DeltaNet for MTP verify, emitting compact rollback buffers."""
+        s = self.sequence_length
+        nv, dk, dv = self.num_v_heads, self.k_dim, self.v_dim
+        qkv = self.in_proj_qkv.forward(hidden)
+        z = reshape(self.in_proj_z.forward(hidden), (1, s, nv, dv))
+        b, a = self._gate_projections(hidden)
+        mixed = transpose(qkv, (0, 2, 1))
+        cache_input = concat((ports.conv, mixed), 2)
+        conv = _activation(self.conv1d.forward(cache_input), "silu")
+        conv = mul(conv, reshape(linear_mask, (1, 1, s)))
+        mixed = transpose(conv, (0, 2, 1))
+        key_width = self.num_k_heads * dk
+        query = reshape(Slice(2, 0, key_width)(mixed), (1, s, self.num_k_heads, dk))
+        key = reshape(Slice(2, key_width, 2 * key_width)(mixed), (1, s, self.num_k_heads, dk))
+        value = reshape(Slice(2, 2 * key_width, self.conv_dim)(mixed), (1, s, nv, dv))
+        if nv != self.num_k_heads:
+            query = repeat_interleave(query, nv // self.num_k_heads, dim=2)
+            key = repeat_interleave(key, nv // self.num_k_heads, dim=2)
+        mask = reshape(linear_mask, (1, s, 1))
+        mask_qkv = reshape(linear_mask, (1, s, 1, 1))
+        value = mul(value, mask_qkv)
+        query = mul(self.norm_l2(query), mask_qkv)
+        query = mul(query, tir.constant("model.gdn.chunk_scale", tir.TensorSpec((1,))))
+        key = mul(self.norm_l2(key), mask_qkv)
+        beta = mul(_activation(b, "sigmoid"), mask)
+        gate = mul(
+            mul(exp(reshape(self.A_log.value(), (1, 1, nv))), _activation(add(a, self.dt_bias.value()), "softplus")),
+            tir.constant("model.gdn.minus_one", tir.TensorSpec((1,))),
+        )
+        gate = mul(gate, mask)
+        query = transpose(query, (0, 2, 1, 3))
+        key = transpose(key, (0, 2, 1, 3))
+        value = transpose(value, (0, 2, 1, 3))
+        beta = transpose(beta, (0, 2, 1))
+        gate = transpose(gate, (0, 2, 1))
+
+        g_steps = [Slice(2, 0, 1)(gate)]
+        for step in range(1, s):
+            g_steps.append(add(g_steps[-1], Slice(2, step, step + 1)(gate)))
+        g_cum = concat(tuple(g_steps), 2)
+
+        mask_incl = tir.constant("model.gdn.wy_mask_incl", tir.TensorSpec((1, 1, s, s)))
+        mask_strict = tir.constant("model.gdn.wy_mask_strict", tir.TensorSpec((1, 1, s, s)))
+        eye_s = tir.constant("model.gdn.wy_eye", tir.TensorSpec((1, 1, s, s)))
+
+        gi = reshape(g_cum, (1, nv, s, 1))
+        gj = reshape(g_cum, (1, nv, 1, s))
+        d_incl = mul(_activation(mul(sub(gi, gj), mask_incl), "exp"), mask_incl)
+        d_strict = mul(d_incl, mask_strict)
+        alpha = reshape(_activation(g_cum, "exp"), (1, nv, s, 1))
+
+        # Read recurrent state S_0 once via [Q; K] @ S_0 instead of s sequential recurrent scans.
+        qk = concat((query, key), 2)
+        qks = matmul(qk, ports.state)
+        qs = Slice(2, 0, s)(qks)
+        ks = Slice(2, s, 2 * s)(qks)
+
+        qk_k = matmul(qk, transpose(key, (0, 1, 3, 2)))
+        qk_mat = Slice(2, 0, s)(qk_k)
+        kk = Slice(2, s, 2 * s)(qk_k)
+
+        # Exact Neumann inverse of (I + B) for strictly lower-triangular s x s matrix B (B^s == 0).
+        beta_col = reshape(beta, (1, nv, s, 1))
+        b_mat = mul(beta_col, mul(kk, d_strict))
+        inv = sub(eye_s, b_mat)
+        power = b_mat
+        order = 2
+        while order < s:
+            power = matmul(power, power)
+            inv = matmul(inv, add(eye_s, power))
+            order *= 2
+
+        w_mat = matmul(inv, mul(beta_col, sub(value, mul(alpha, ks))))
+        core = add(mul(alpha, qs), matmul(mul(qk_mat, d_incl), w_mat))
+
+        core = transpose(core, (0, 2, 1, 3))
+        z = reshape(z, (1, s, nv, dv))
+        core = mul(self.norm.forward(core), _activation(z, "silu"))
+        core = reshape(core, (1, s, nv * dv))
+        output = mul(self.out_proj.forward(core), mask)
+        kw_buf = concat((key, w_mat), 2)
+        da_buf = concat((d_incl, alpha), 3)
+        return output, cache_input, kw_buf, da_buf
+
     def forward(
         self,
         hidden: Tensor,
         ports: GDNCachePorts[Tensor],
         linear_mask: Tensor,
         current: Tensor,
-    ) -> tuple[Tensor, Tensor] | tuple[Tensor, Tensor, Tensor]:
+    ) -> tuple[Tensor, Tensor] | tuple[Tensor, Tensor, Tensor] | tuple[Tensor, Tensor, Tensor, Tensor]:
         if self.sequence_length == 1:
             return self._decode_forward(hidden, ports, linear_mask, current)
+        if self.sequence_length < 64:
+            return self._verify_forward(hidden, ports, linear_mask)
         s = self.sequence_length
         nv, dk, dv = self.num_v_heads, self.k_dim, self.v_dim
         qkv = self.in_proj_qkv.forward(hidden)
@@ -590,6 +753,87 @@ class Qwen35LinearDecodeLayer(nn.Model):
         )
 
 
+class Qwen35LinearVerifyLayer(nn.Model):
+    def __init__(self, config: Qwen35CraftConfig, *, sequence_length: int, bits: int, ffn_bits: int) -> None:
+        self.input_layernorm = Qwen35RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.linear_attn = Qwen35LinearAttention(config, sequence_length=sequence_length, bits=bits)
+        self.post_attention_layernorm = Qwen35RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.mlp = Qwen35MLP(config, bits=ffn_bits)
+
+    def forward(
+        self,
+        hidden: Tensor,
+        linear_mask: Tensor,
+        ports: GDNCachePorts[Tensor],
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+        attended, conv_buf, kw_buf, da_buf = self.linear_attn._verify_forward(
+            self.input_layernorm.forward(hidden), ports, linear_mask
+        )
+        attended = add(hidden, attended)
+        out = add(attended, self.mlp.forward(self.post_attention_layernorm.forward(attended)))
+        return out, conv_buf, kw_buf, da_buf
+
+
+class Qwen35GDNUnpack(nn.Model):
+    """Unpack a stacked per-layer rollback tensor along axis 0 into individual layer slices."""
+
+    def __init__(self, count: int) -> None:
+        self.count = count
+
+    def forward(self, packed: Tensor) -> tuple[Tensor, ...]:
+        return tuple(Slice(0, index, index + 1)(packed) for index in range(self.count))
+
+
+def make_gdn_pack_block(count: int):
+    """Build a fixed-arity parameterless Craft block that stacks `count` layer tensors along axis 0."""
+    args = ", ".join(f"x{index}" for index in range(count))
+    namespace: dict[str, object] = {"concat": concat, "Tensor": Tensor}
+    source = f"def gdn_pack({args}):\n    return concat(({args},), 0)\n"
+    exec(compile(source, "<qwen35_gdn_pack>", "exec"), namespace)
+    fn = namespace["gdn_pack"]
+    fn.__annotations__ = {**{f"x{index}": Tensor for index in range(count)}, "return": Tensor}
+    fn.__qualname__ = "Qwen35GDNPack.forward"
+    return tir.block(fn)
+
+
+class Qwen35GDNCommitLayer(nn.Model):
+    """Zero-weight per-layer GDN state/conv commit from verify's compact WY rollback buffers."""
+
+    def __init__(self, config: Qwen35CraftConfig, *, sequence_length: int) -> None:
+        self.nv = config.linear_num_value_heads
+        self.s = sequence_length
+        self.kernel_size = config.linear_conv_kernel_dim
+
+    def forward(
+        self,
+        step_onehot: Tensor,
+        conv_buf: Tensor,
+        kw_buf: Tensor,
+        da_buf: Tensor,
+        ports: GDNCachePorts[Tensor],
+    ) -> tuple[Tensor, Tensor]:
+        s = self.s
+        k_buf = Slice(2, 0, s)(kw_buf)
+        w_buf = Slice(2, s, 2 * s)(kw_buf)
+        d_buf = Slice(3, 0, s)(da_buf)
+        a_buf = Slice(3, s, s + 1)(da_buf)
+
+        alpha_acc = reduce_sum(mul(a_buf, step_onehot), dim=2, keepdim=True)
+        d_row = reshape(reduce_sum(mul(d_buf, step_onehot), dim=2, keepdim=True), (1, self.nv, s, 1))
+        k_tilde = mul(k_buf, d_row)
+        delta = matmul(transpose(k_tilde, (0, 1, 3, 2)), w_buf)
+        new_state = add(mul(ports.state, alpha_acc), delta)
+
+        conv_sel = reshape(step_onehot, (1, 1, s))
+        conv_acc = mul(Slice(2, 1, 1 + self.kernel_size)(conv_buf), Slice(2, 0, 1)(conv_sel))
+        for step in range(1, s):
+            conv_acc = add(
+                conv_acc,
+                mul(Slice(2, step + 1, step + 1 + self.kernel_size)(conv_buf), Slice(2, step, step + 1)(conv_sel)),
+            )
+        return conv_acc, new_state
+
+
 class Qwen35Head(nn.Model):
     def __init__(self, config: Qwen35CraftConfig, *, bits: int) -> None:
         self.norm = Qwen35RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
@@ -609,3 +853,105 @@ class Qwen35Head(nn.Model):
     def forward(self, hidden: Tensor, current: Tensor) -> Tensor:
         hidden = gather(hidden, sub(current, 1), dim=1)
         return self.lm_head.forward(self.norm.forward(hidden))
+
+
+class Qwen35MTPPrefillHead(nn.Model):
+    """Target prefill head exposing last-token logits and full-chunk post-norm hidden states."""
+
+    def __init__(self, config: Qwen35CraftConfig, *, bits: int) -> None:
+        self.norm = Qwen35RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bits=bits, bias=False)
+        self.set_checkpoint_bindings(
+            {
+                "norm.weight": CheckpointBinding(
+                    "model.language_model.norm.weight", transforms=(TensorTransform.add(1),), absolute=True
+                ),
+                "lm_head.weight": CheckpointBinding(
+                    "model.language_model.embed_tokens.weight" if config.tie_word_embeddings else "lm_head.weight",
+                    absolute=True,
+                ),
+            }
+        )
+
+    def forward(self, hidden: Tensor, current: Tensor) -> tuple[Tensor, Tensor]:
+        normed = self.norm.forward(hidden)
+        last = gather(normed, sub(current, 1), dim=1)
+        return self.lm_head.forward(last), normed
+
+
+class Qwen35MTPFullHead(nn.Model):
+    """Target verify/decode head returning all-position logits and post-norm hidden states."""
+
+    def __init__(self, config: Qwen35CraftConfig, *, bits: int) -> None:
+        self.norm = Qwen35RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bits=bits, bias=False)
+        self.set_checkpoint_bindings(
+            {
+                "norm.weight": CheckpointBinding(
+                    "model.language_model.norm.weight", transforms=(TensorTransform.add(1),), absolute=True
+                ),
+                "lm_head.weight": CheckpointBinding(
+                    "model.language_model.embed_tokens.weight" if config.tie_word_embeddings else "lm_head.weight",
+                    absolute=True,
+                ),
+            }
+        )
+
+    def forward(self, hidden: Tensor) -> tuple[Tensor, Tensor]:
+        normed = self.norm.forward(hidden)
+        return self.lm_head.forward(normed), normed
+
+
+class Qwen35MTPFusion(nn.Model):
+    """Fuse next-token embeddings and post-norm hidden states in [embedding, hidden] order."""
+
+    def __init__(self, config: Qwen35CraftConfig, *, bits: int) -> None:
+        self.pre_fc_norm_embedding = Qwen35RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.pre_fc_norm_hidden = Qwen35RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.fc = nn.SSFPLinear(2 * config.hidden_size, config.hidden_size, bits=bits, bias=False)
+
+    def forward(self, next_token_embedding: Tensor, target_hidden: Tensor) -> Tensor:
+        emb = self.pre_fc_norm_embedding.forward(next_token_embedding)
+        hid = self.pre_fc_norm_hidden.forward(target_hidden)
+        return self.fc.forward(concat((emb, hid), 2))
+
+
+class Qwen35MTPDecodeHead(nn.Model):
+    """MTP draft head returning shared lm_head logits and post-mtp.norm hidden states."""
+
+    def __init__(self, config: Qwen35CraftConfig, *, bits: int) -> None:
+        self.mtp_norm = Qwen35RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bits=bits, bias=False)
+        self.set_checkpoint_bindings(
+            {
+                "mtp_norm.weight": CheckpointBinding(
+                    "mtp.norm.weight", transforms=(TensorTransform.add(1),), absolute=True
+                ),
+                "lm_head.weight": CheckpointBinding(
+                    "model.language_model.embed_tokens.weight" if config.tie_word_embeddings else "lm_head.weight",
+                    absolute=True,
+                ),
+            }
+        )
+
+    def forward(self, hidden: Tensor) -> tuple[Tensor, Tensor]:
+        normed = self.mtp_norm.forward(hidden)
+        return self.lm_head.forward(normed), normed
+
+
+class Qwen35MTPNormHead(nn.Model):
+    """MTP prefill/catchup head populating KV cache without running lm_head."""
+
+    def __init__(self, config: Qwen35CraftConfig) -> None:
+        self.mtp_norm = Qwen35RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.set_checkpoint_bindings(
+            {
+                "mtp_norm.weight": CheckpointBinding(
+                    "mtp.norm.weight", transforms=(TensorTransform.add(1),), absolute=True
+                ),
+            }
+        )
+
+    def forward(self, hidden: Tensor, current: Tensor) -> Tensor:
+        normed = self.mtp_norm.forward(hidden)
+        return gather(normed, sub(current, 1), dim=1)
