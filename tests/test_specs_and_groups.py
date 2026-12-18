@@ -195,7 +195,7 @@ BASELINE_IMAGE_GEN_QUANT = {
 def test_all_model_types_specs_and_groups(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(registry, "check_transformers_lib_version", lambda **kw: True)
     model_types = registry.list_model_types()
-    assert len(model_types) == 74
+    assert len(model_types) == 83
 
     for model_type in model_types:
         if model_type in KNOWN_SDK_INIT_BLOCKED:
@@ -315,3 +315,98 @@ def test_tts_quantization_overrides_and_cli(monkeypatch, tmp_path: Path) -> None
             output_dir="out",
             act_bits=16,
         )
+
+
+BASELINE_ASR_DEFAULT_QUANT: dict[str, dict[str, dict[str, int]]] = {
+    "asr.qwen3_asr": {
+        "encoder": {"bits": 8, "act_bits": 8, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+        "llm": {"bits": 8, "act_bits": 8, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+    },
+    "asr.whisper_large_v3_turbo": {
+        "encoder": {"bits": 8, "act_bits": 8, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+        "decoder": {"bits": 8, "act_bits": 8, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+    },
+    "asr.funasr_nano": {
+        "audio_encoder": {"bits": 8, "act_bits": 8, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+        "llm": {"bits": 8, "act_bits": 8, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+    },
+    "asr.parakeet_tdt": {
+        "encoder": {"bits": 8, "act_bits": 8},
+        "decoder_joint": {"bits": 8, "act_bits": 8},
+    },
+    "asr.moss_transcribe_diarize": {
+        "encoder_transformer": {"bits": 8, "act_bits": 8, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+        "llm": {"bits": 8, "act_bits": 8, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+    },
+    "asr.nemotron3_5_transcribe": {
+        "asr_encoder": {"bits": 8, "act_bits": 8, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+        "diar_encoder": {"bits": 8, "act_bits": 8, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+        "diar_streaming": {"bits": 8, "act_bits": 8, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+        "fusion": {"bits": 8, "act_bits": 8},
+        "timestamp_head": {"bits": 8, "act_bits": 8, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8},
+        "llm": {"bits": 8, "act_bits": 8, "attention_bits": 8, "ffn_bits": 8, "head_bits": 8, "moe_bits": 4},
+    },
+}
+
+
+def test_asr_default_quantization_locked() -> None:
+    for key, expected in BASELINE_ASR_DEFAULT_QUANT.items():
+        mod = importlib.import_module(f"tiiny_export.exporters.{key}.craft.specs")
+        assert mod.quantization_options() == expected, f"{key} default quantization_options drifted!"
+
+
+def test_asr_quantization_overrides_and_cli(monkeypatch, tmp_path: Path) -> None:
+    from tiiny_export.cli import _create_exporter, build_parser
+    from tiiny_export.core.quantization import parse_quant_groups
+
+    args = build_parser().parse_args(
+        ["--model-type", "qwen3_asr_0.6b", "--weight-bits", "6", "--act-bits", "16", "list-stages"]
+    )
+    assert args.weight_bits == 6
+    assert args.act_bits == 16
+
+    monkeypatch.setattr(registry, "check_transformers_lib_version", lambda **kw: True)
+    for model_type in (
+        "qwen3_asr_0.6b",
+        "qwen3_asr_1.7b",
+        "qwen3_forcedaligner_0.6b",
+        "whisper_large_v3_turbo",
+        "funasr_nano",
+        "funasr_nano_mlt",
+        "parakeet_tdt_0.6b_v3",
+        "moss_transcribe_diarize",
+        "nemotron3_5_transcribe_30b_a4b",
+    ):
+        default_args = build_parser().parse_args(
+            [
+                "--model-type",
+                model_type,
+                "--project-root",
+                str(tmp_path),
+                "--work-dir",
+                str(tmp_path / "work"),
+                "--output-dir",
+                str(tmp_path / "out"),
+                "list-stages",
+            ]
+        )
+        exporter = _create_exporter(default_args)
+        assert exporter.weight_bits is None, f"{model_type} default CLI should keep weight_bits=None"
+        assert exporter.act_bits is None, f"{model_type} default CLI should keep act_bits=None"
+        groups = exporter._build_craft_groups()
+        assert groups, f"{model_type} produced no CraftBuildGroup entries"
+        specs = exporter._build_component_specs()
+        assert specs, f"{model_type} produced no ComponentSpec entries"
+
+    nemo_specs = importlib.import_module("tiiny_export.exporters.asr.nemotron3_5_transcribe.craft.specs")
+    groups = parse_quant_groups("attention=6,moe=8,fusion=5")
+    opts = nemo_specs.quantization_options(quant_groups=groups)
+    assert opts["fusion"] == {"bits": 5, "act_bits": 8}
+    assert opts["llm"] == {
+        "bits": 8,
+        "act_bits": 8,
+        "attention_bits": 6,
+        "ffn_bits": 8,
+        "head_bits": 8,
+        "moe_bits": 8,
+    }

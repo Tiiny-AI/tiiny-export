@@ -1,6 +1,6 @@
 # TiinyExample
 
-Terminal demos for `tiiny_export` runtime packages. Supports **LLM, OCR, embedding/reranker, and image generation** models.
+Terminal demos for `tiiny_export` runtime packages. Supports **LLM, OCR, embedding/reranker, image generation, TTS, and ASR** models.
 
 ## Install
 
@@ -88,6 +88,18 @@ tokenizer/processor assets. Follow the linked README for each demo.
 | `sensenova_image_base` | [image_gen/sensenova](tiiny_example/image_gen/sensenova/README.md) |
 | `sd3.5_medium`, `sd3.5_large`, `sd3.5_large_turbo` | [image_gen/stable_diffusion_3_5](tiiny_example/image_gen/stable_diffusion_3_5/README.md) |
 | `z_image_turbo`, `z_image_base` | [image_gen/z_image_turbo](tiiny_example/image_gen/z_image_turbo/README.md) |
+| `omnivoice` | [tts/omnivoice](tiiny_example/tts/omnivoice/README.md) |
+| `qwen3_tts_0.6b_base`, `qwen3_tts_1.7b_base`, `qwen3_tts_1.7b_voice_design`, `qwen3_tts_0.6b_custom_voice`, `qwen3_tts_1.7b_custom_voice` | [tts/qwen3_tts](tiiny_example/tts/qwen3_tts/README.md) |
+| `cosyvoice3_0.5b_rl` | [tts/cosyvoice3](tiiny_example/tts/cosyvoice3/README.md) |
+| `vibevoice_1.5b` | [tts/vibevoice](tiiny_example/tts/vibevoice/README.md) |
+| `vibevoice_realtime_0.5b` | [tts/vibevoice_realtime](tiiny_example/tts/vibevoice_realtime/README.md) |
+| `voxcpm2` | [tts/voxcpm2](tiiny_example/tts/voxcpm2/README.md) |
+| `qwen3_asr_0.6b`, `qwen3_asr_1.7b`, `qwen3_forcedaligner_0.6b` | [asr/qwen3_asr](tiiny_example/asr/qwen3_asr/README.md) |
+| `whisper_large_v3_turbo` | [asr/whisper](tiiny_example/asr/whisper/README.md) |
+| `funasr_nano`, `funasr_nano_mlt` | [asr/funasr_nano](tiiny_example/asr/funasr_nano/README.md) |
+| `parakeet_tdt_0.6b_v3` | [asr/parakeet_tdt](tiiny_example/asr/parakeet_tdt/README.md) |
+| `moss_transcribe_diarize` | [asr/moss_transcribe_diarize](tiiny_example/asr/moss_transcribe_diarize/README.md) |
+| `nemotron3_5_transcribe_30b_a4b` | [asr/nemotron3_5_transcribe](tiiny_example/asr/nemotron3_5_transcribe/README.md) |
 
 ## Conventions
 

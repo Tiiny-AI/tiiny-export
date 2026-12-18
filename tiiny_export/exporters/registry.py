@@ -306,6 +306,44 @@ _EXPORTER_SPECS: dict[str, ExporterSpec] = {
         exporter_kwargs=("weight_bits", "act_bits"),
         transformers_require_min="4.57.6",
     ),
+    # ── ASR ────────────────────────────────────────────────────────
+    "qwen3_asr_0.6b": ExporterSpec(
+        "tiiny_export.exporters.asr.qwen3_asr.exporter",
+        exporter_kwargs=("weight_bits", "act_bits"),
+    ),
+    "qwen3_asr_1.7b": ExporterSpec(
+        "tiiny_export.exporters.asr.qwen3_asr.exporter",
+        exporter_kwargs=("weight_bits", "act_bits"),
+    ),
+    "qwen3_forcedaligner_0.6b": ExporterSpec(
+        "tiiny_export.exporters.asr.qwen3_asr.exporter",
+        exporter_kwargs=("weight_bits", "act_bits"),
+    ),
+    "whisper_large_v3_turbo": ExporterSpec(
+        "tiiny_export.exporters.asr.whisper_large_v3_turbo.exporter",
+        transformers_require_min="4.57.0",
+        exporter_kwargs=("weight_bits", "act_bits"),
+    ),
+    "funasr_nano": ExporterSpec(
+        "tiiny_export.exporters.asr.funasr_nano.exporter",
+        exporter_kwargs=("weight_bits", "act_bits"),
+    ),
+    "funasr_nano_mlt": ExporterSpec(
+        "tiiny_export.exporters.asr.funasr_nano.exporter",
+        exporter_kwargs=("weight_bits", "act_bits"),
+    ),
+    "parakeet_tdt_0.6b_v3": ExporterSpec(
+        "tiiny_export.exporters.asr.parakeet_tdt.exporter",
+        exporter_kwargs=("weight_bits", "act_bits"),
+    ),
+    "moss_transcribe_diarize": ExporterSpec(
+        "tiiny_export.exporters.asr.moss_transcribe_diarize.exporter",
+        exporter_kwargs=("weight_bits", "act_bits"),
+    ),
+    "nemotron3_5_transcribe_30b_a4b": ExporterSpec(
+        "tiiny_export.exporters.asr.nemotron3_5_transcribe.exporter",
+        exporter_kwargs=("weight_bits", "act_bits"),
+    ),
 }
 
 
