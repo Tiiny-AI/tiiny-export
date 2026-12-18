@@ -72,8 +72,7 @@ class UnlimitedSVGExporter(BaseComponentPipelineExporter):
             create_time=self._get_current_time(),
         ).build(artifact_registry=registry)
 
-    def _build_model_post_steps(self, not_strip: bool) -> list[Callable[[], None]]:
-        del not_strip
+    def _build_model_post_steps(self) -> list[Callable[[], None]]:
         return [self._copy_tokenizer]
 
     def _pipeline_title(self) -> str:
