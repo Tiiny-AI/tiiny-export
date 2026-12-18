@@ -77,13 +77,52 @@ class Qwen3_5Exporter(BaseTextLLMExporter):
             transformers_version=self.config.generation_transformers_version,
         )
 
+    def _build_text_config(self, registry: ArtifactRegistry) -> dict:
+        if not self.config.mtp_enabled:
+            return super()._build_config(registry)
+        prefill_seq_len = max(self.config.input_sequence_lengths)
+        decode_seq_len = min(self.config.input_sequence_lengths)
+        verify_seq_len = self.config.verify_sequence_length
+        if verify_seq_len not in self.config.input_sequence_lengths:
+            raise RuntimeError(
+                f"MTP verify length {verify_seq_len} must appear in input_sequence_lengths "
+                f"{self.config.input_sequence_lengths!r}"
+            )
+        config = {
+            "model_name": self.model_name,
+            "tokenizer_dir": self.model_name,
+            "context_length": self.config.context_length,
+            "prefill_length": prefill_seq_len,
+            "num_layers": self.config.llm_layers,
+            "input_sequence_lengths": self.config.input_sequence_lengths,
+            "prefill_path": self._hmm_path(registry, prefill_seq_len),
+            "verify_path": self._hmm_path(registry, verify_seq_len),
+            "decode_path": self._hmm_path(registry, decode_seq_len),
+            "embedding_path": self.config.embeddings["token_embedding.safetensors"],
+        }
+        weight_manifests = self._weight_manifests(registry, (self.stage_name, "mtp"))
+        if (
+            not weight_manifests
+            or registry.get_craft_component(self.stage_name) is None
+            or registry.get_craft_component("mtp") is None
+        ):
+            raise RuntimeError("Missing compiled Craft llm/mtp component")
+        config["weight_manifests"] = weight_manifests
+        config["backend"] = "craft"
+        for mode, length in (("prefill", prefill_seq_len), ("verify", verify_seq_len), ("decode", decode_seq_len)):
+            port_path = registry.get_craft_port(self.stage_name, length)
+            if port_path is None:
+                raise RuntimeError(f"Missing Craft {mode} port metadata for {self.stage_name}[{length}]")
+            config[f"{mode}_ports_path"] = self._relative_path(port_path)
+        return config
+
     def _build_config(self, registry: ArtifactRegistry) -> dict:
         return Qwen3_5ConfigBuilder(
             model_name=self.model_name,
             model_dir=self.model_dir,
             cfg=self.config,
             output_dir=self.hmm_target_dir,
-        ).build(artifact_registry=registry, text_config=super()._build_config(registry))
+        ).build(artifact_registry=registry, text_config=self._build_text_config(registry))
 
     def _build_model_post_steps(self) -> list[Callable[[], None]]:
         return [self._copy_tokenizer, self._write_generation_config]

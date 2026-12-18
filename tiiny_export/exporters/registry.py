@@ -70,6 +70,10 @@ _EXPORTER_SPECS: dict[str, ExporterSpec] = {
         "tiiny_export.exporters.llm.qwen3_5.exporter",
         transformers_require_min="5.0.0",
     ),
+    "qwen3_5_9b_mtp": ExporterSpec(
+        "tiiny_export.exporters.llm.qwen3_5.exporter",
+        transformers_require_min="5.0.0",
+    ),
     "qwen3_5_27b": ExporterSpec(
         "tiiny_export.exporters.llm.qwen3_5.exporter",
         transformers_require_min="5.0.0",

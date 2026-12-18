@@ -14,7 +14,7 @@ from ..specs import Qwen3_5Config
 
 
 def build_component_specs(cfg: Qwen3_5Config) -> list[ComponentSpec]:
-    return [
+    specs = [
         dynamic_vision_component_spec(),
         ComponentSpec(
             name="llm",
@@ -23,6 +23,24 @@ def build_component_specs(cfg: Qwen3_5Config) -> list[ComponentSpec]:
             buckets=tuple(BucketSpec(key=length) for length in cfg.input_sequence_lengths),
         ),
     ]
+    if cfg.mtp_enabled:
+        specs.append(
+            ComponentSpec(
+                name="mtp",
+                kind="craft",
+                export_fn=None,
+                buckets=tuple(BucketSpec(key=length) for length in cfg.mtp_sequence_lengths),
+            )
+        )
+        specs.append(
+            ComponentSpec(
+                name="gdn_commit",
+                kind="craft",
+                export_fn=None,
+                buckets=(BucketSpec(key=cfg.verify_sequence_length),),
+            )
+        )
+    return specs
 
 
 def build_groups(
@@ -43,19 +61,25 @@ def build_groups(
                 quant_groups=quant_groups,
             )
         )
+    llm_params = dict(
+        context_length=cfg.context_length,
+        input_sequence_lengths=cfg.input_sequence_lengths,
+        cache_hmfp=True,
+        expected_num_layers=cfg.llm_layers,
+        int8=int8,
+        quant_groups=quant_groups,
+    )
+    components: tuple[str, ...] = ("llm",)
+    if cfg.mtp_enabled:
+        components = ("llm", "mtp", "gdn_commit")
+        llm_params["mtp_num_draft_tokens"] = cfg.mtp_num_draft_tokens
+        llm_params["mtp_sequence_lengths"] = cfg.mtp_sequence_lengths
     groups.append(
         CraftBuildGroup(
             name="llm",
-            components=("llm",),
+            components=components,
             export_fn=export_fn,
-            params=dict(
-                context_length=cfg.context_length,
-                input_sequence_lengths=cfg.input_sequence_lengths,
-                cache_hmfp=True,
-                expected_num_layers=cfg.llm_layers,
-                int8=int8,
-                quant_groups=quant_groups,
-            ),
+            params=llm_params,
             checkpoint_configs=("config.json",),
         )
     )
