@@ -16,6 +16,16 @@ class Qwen3_5Config(TextLLMExporterConfig):
     # exporter generates one; this is the version stamped into it.
     generation_transformers_version: str = "4.56.0"
     image_sizes: tuple[str, ...] = ("768:768",)
+    mtp_num_draft_tokens: int = 0
+    mtp_sequence_lengths: tuple[int, ...] = ()
+
+    @property
+    def mtp_enabled(self) -> bool:
+        return self.mtp_num_draft_tokens > 0
+
+    @property
+    def verify_sequence_length(self) -> int | None:
+        return self.mtp_num_draft_tokens + 1 if self.mtp_enabled else None
 
 MODELS: dict[str, Qwen3_5Config] = {
     "qwen3_5_0.8b": Qwen3_5Config(
@@ -45,6 +55,15 @@ MODELS: dict[str, Qwen3_5Config] = {
         input_sequence_lengths=(256, 1),
         llm_layers=32,
         embeddings={"token_embedding.safetensors": "token_embedding.safetensors"},
+    ),
+    "qwen3_5_9b_mtp": Qwen3_5Config(
+        model_dir="Qwen/Qwen3.5-9B",
+        context_length=65536,
+        input_sequence_lengths=(256, 5, 1),
+        llm_layers=32,
+        embeddings={"token_embedding.safetensors": "token_embedding.safetensors"},
+        mtp_num_draft_tokens=4,
+        mtp_sequence_lengths=(256, 4, 1),
     ),
     "qwen3_5_27b": Qwen3_5Config(
         model_dir="Qwen/Qwen3.5-27B",

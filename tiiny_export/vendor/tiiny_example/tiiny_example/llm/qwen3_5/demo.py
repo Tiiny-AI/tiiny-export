@@ -19,6 +19,11 @@ def main() -> None:
     )
     parser.add_argument("--prompt", default=None, help="Input text prompt")
     parser.add_argument("--output", default=None, help="Optional output file path to write the generated text")
+    parser.add_argument(
+        "--no-mtp",
+        action="store_true",
+        help="Disable MTP speculative decoding even when the package includes MTP graphs",
+    )
     add_generation_arguments(parser)
     args = parser.parse_args()
     if args.max_new_tokens < 1:
@@ -30,6 +35,7 @@ def main() -> None:
     prompt = args.prompt
     if prompt is None:
         prompt = "Please describe the image." if args.image_path else "Introduce yourself in a few sentences."
+    use_mtp = not args.no_mtp
     with Qwen3_5Model(args.model_dir) as model:
         if args.image_path:
             images = []
@@ -40,14 +46,25 @@ def main() -> None:
                 prompt,
                 images,
                 **generation_kwargs(args),
+                use_mtp=use_mtp,
             )
         else:
             response, stats = model.generate(
                 prompt,
                 **generation_kwargs(args),
+                use_mtp=use_mtp,
             )
 
     report_generation(logger, response, stats, args.output)
+    if "verify_steps" in stats:
+        logger.info(
+            "MTP: verify_steps=%d draft_tokens=%d accepted=%d acceptance_rate=%.1f%% avg_accepted=%.2f/round",
+            stats["verify_steps"],
+            stats["draft_tokens_total"],
+            stats["accepted_drafts_total"],
+            stats["acceptance_rate"] * 100.0,
+            stats["avg_accepted_per_round"],
+        )
 
 
 if __name__ == "__main__":
