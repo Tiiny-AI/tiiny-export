@@ -51,7 +51,7 @@ Each skill lives at `.agents/skills/<name>/SKILL.md`. `exporter-porting-style` i
 | `docs/` | Maintained documentation tree (see `docs/README.md`) | duplicated source of truth |
 | `work_dirs/`, `output/` | Generated export and package output (gitignored) | committed files |
 
-Model families under `tiiny_export/exporters/`: `llm`, `ocr`, `embedding`, `image_gen`, `tts`.
+Model families under `tiiny_export/exporters/`: `llm`, `ocr`, `embedding`, `image_gen`, `tts`, `asr`.
 
 Target layout for a model family: `exporter.py` (orchestration only), `specs.py` (topology, buckets, compile options, `ComponentSpec` list), `config_builder.py` (runtime config from `ArtifactRegistry`), and `craft/` (`model.py`, `graph.py`, `weights.py`, `export.py`, `specs.py`). Small exporters keep the same conceptual boundaries with fewer files — do not create empty directories.
 
