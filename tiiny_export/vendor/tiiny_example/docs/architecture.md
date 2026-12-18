@@ -48,6 +48,7 @@ decode-loop time including sampling. With no decode calls, throughput is zero.
 
 Other families have different request flows. Follow the code that owns the decision you need to change.
 
+- [Qwen3.5](../tiiny_example/llm/qwen3_5/model.py) shares hybrid recurrent (`conv`/`state`) and full-attention KV caches across prefill and decode. When `config.json` includes `mtp`, it additionally loads `verify`, zero-weight `gdn_commit`, and `mtp` (`prefill`/`catchup`/`decode`) sessions coordinated by [HybridStatePool](../tiiny_example/llm/qwen3_5/state.py) and [generate_mtp_tokens](../tiiny_example/llm/qwen3_5/mtp.py).
 - [Qwen3-VL](../tiiny_example/llm/qwen3_vl/model.py) places image features in the relevant prefill windows and supplies three position axes. Decode supplies zero deepstack features.
 - [Embedding](../tiiny_example/embedding/common/model.py) consumes all prompt chunks and returns the last token's hidden state. The concrete model decides how to pool or normalize its result.
 - [PP-OCRv6](../tiiny_example/ocr/pp_ocrv6/model.py) batches recognition inputs by width, pads the batch and passes outputs to the CTC decoder.

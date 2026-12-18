@@ -61,7 +61,7 @@ tokenizer/processor assets. Follow the linked README for each demo.
 | `gemma4_26b_a4b`, `gemma4_31b`, `gemma4_12b` | [llm/gemma4](tiiny_example/llm/gemma4/README.md) |
 | `gemma4_e2b`, `gemma4_e4b` | [llm/gemma4_e](tiiny_example/llm/gemma4_e/README.md) |
 | `gpt_oss_20b` | [llm/sliding_window](tiiny_example/llm/sliding_window/README.md) |
-| `qwen3.5_0.8b`, `qwen3.5_2b`, `qwen3.5_4b`, `qwen3.5_9b`, `qwen3.5_27b` | [llm/qwen3_5](tiiny_example/llm/qwen3_5/README.md) |
+| `qwen3.5_0.8b`, `qwen3.5_2b`, `qwen3.5_4b`, `qwen3.5_9b`, `qwen3_5_9b_mtp`, `qwen3.5_27b` | [llm/qwen3_5](tiiny_example/llm/qwen3_5/README.md) |
 | `qwen3.5_35b_a3b`, `qwen3.6_35b_a3b` | [llm/qwen3_5](tiiny_example/llm/qwen3_5/README.md) |
 | `qwen3_vl_4b`, `qwen3_vl_8b`, `qwen3_vl_30b_a3b` | [llm/qwen3_vl](tiiny_example/llm/qwen3_vl/README.md) |
 | `minicpmv4_5` | [ocr/minicpmv4_5](tiiny_example/ocr/minicpmv4_5/README.md) |
