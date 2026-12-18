@@ -6,6 +6,7 @@ import os
 from typing import Any
 
 from tiiny_export.core.display import set_ui_mode
+from tiiny_export.core.env_check import CompilerEnvironmentError, check_compiler_environment
 from tiiny_export.core.logging_utils import setup_logging
 from tiiny_export.core.quantization import SUPPORTED_ACT_BITS, SUPPORTED_WEIGHT_BITS, parse_quant_groups
 from tiiny_export.exporters.registry import create_exporter, list_model_types
@@ -211,6 +212,11 @@ def main() -> None:
     args = build_parser().parse_args()
     set_ui_mode(args.ui)
     command = args.command or "export"
+    if command in ("export", "stage"):
+        try:
+            check_compiler_environment()
+        except CompilerEnvironmentError as exc:
+            raise SystemExit(f"[tiiny-export] Compiler environment check failed:\n{exc}") from None
     exporter = _create_exporter(args)
 
     if command == "list-stages":
