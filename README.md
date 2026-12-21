@@ -2,6 +2,11 @@
 
 Model export, offline quantization, and native NPU compilation toolkit for **Tiiny Pocket**.
 
+## Change Log
+
+- [2026/12/21] Compilers update to 0.2.0, please update your compiler & whl package to the latest.
+- [2026/12/06] Tiiny-export project init.
+
 ## Key Features
 
 - **Multi-Modal Exporters**: 80+ built-in exporters across LLM, VLM, embedding/reranker, OCR, image generation, TTS, and ASR ([Supported Models](docs/models/README.md)).
