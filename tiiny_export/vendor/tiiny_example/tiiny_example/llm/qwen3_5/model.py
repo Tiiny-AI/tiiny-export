@@ -20,6 +20,8 @@ from tiiny_example.architectures.qwen3_vl.rope import (
 )
 from tiiny_example.common.dynamic_vision import run_dynamic_vision
 from tiiny_example.common.logging import get_logger
+from tiiny_example.common.runtime.craft import CraftSession
+from tiiny_example.common.runtime.ports import PortMap
 from tiiny_example.common.runtime.resources import SessionOwner
 from tiiny_example.common.runtime.session import HmSession
 from tiiny_example.common.runtime.weights import install_weight_packages
@@ -28,6 +30,8 @@ from tiiny_example.common.tokenizers.tokenizer_utils import (
 )
 from tiiny_example.llm.common.cache import load_attention_pair
 from tiiny_example.llm.common.generation import GenerationConfig, generate_tokens
+from tiiny_example.llm.qwen3_5.mtp import generate_mtp_tokens
+from tiiny_example.llm.qwen3_5.state import VERIFY_ROLLBACK_PORTS, HybridStatePool
 
 
 logger = get_logger(__name__)
@@ -52,6 +56,87 @@ class Qwen3_5Model(SessionOwner):
         self.prefill_length = self.prefill.input_shape("hidden")[1]
         if self.decode.input_shape("hidden")[1] != 1:
             raise ValueError("The decode graph must accept one token")
+
+        self.verify: CraftSession | None = None
+        self.gdn_commit: CraftSession | None = None
+        self.mtp_prefill: CraftSession | None = None
+        self.mtp_catchup: CraftSession | None = None
+        self.mtp_decode: CraftSession | None = None
+        self.state_pool: HybridStatePool | None = None
+        self.num_draft_tokens = 0
+        self.verify_length = 0
+        self.mtp_prefill_length = 0
+        if "mtp" in config:
+            mtp_cfg = config["mtp"]
+            self.verify_length = int(mtp_cfg["verify_length"])
+            self.num_draft_tokens = int(mtp_cfg["num_draft_tokens"])
+            if self.verify_length != self.num_draft_tokens + 1:
+                raise ValueError(
+                    f"mtp.verify_length ({self.verify_length}) must equal "
+                    f"mtp.num_draft_tokens + 1 ({self.num_draft_tokens + 1})"
+                )
+            self.verify = self.open_session(
+                self.model_dir / config["verify_path"],
+                ports_path=self.model_dir / config["verify_ports_path"],
+                dummy_all_caches=True,
+            )
+            if self.verify.input_shape("hidden")[1] != self.verify_length:
+                raise ValueError(
+                    f"Verify graph width {self.verify.input_shape('hidden')[1]} "
+                    f"does not match mtp.verify_length {self.verify_length}"
+                )
+            commit_ports_path = self.model_dir / mtp_cfg["commit_ports_path"]
+            commit_pm = PortMap.from_file(commit_ports_path)
+            missing_rollback = [name for name in VERIFY_ROLLBACK_PORTS if name not in commit_pm.input_map]
+            if missing_rollback:
+                raise ValueError(f"gdn_commit ports metadata is missing rollback inputs: {missing_rollback}")
+            commit_dummies = [phys for _, phys, _ in commit_pm.cache_ports] + [
+                commit_pm.resolve_input(name) for name in VERIFY_ROLLBACK_PORTS
+            ]
+            self.gdn_commit = self.open_session(
+                self.model_dir / mtp_cfg["commit_path"],
+                ports_path=commit_ports_path,
+                dummy_inputs=commit_dummies,
+            )
+            self.prefill.require_outputs(("logits", "hidden_states"))
+            self.verify.require_outputs(("logits", "hidden_states", *VERIFY_ROLLBACK_PORTS))
+            self.decode.require_outputs(("logits", "hidden_states"))
+            self.state_pool = HybridStatePool(
+                self.prefill,
+                self.verify,
+                self.gdn_commit,
+                self.decode,
+                self.verify_length,
+            )
+            self._sessions.callback(self.state_pool.close)
+
+            self.mtp_prefill = self.open_session(
+                self.model_dir / mtp_cfg["prefill_path"],
+                ports_path=self.model_dir / mtp_cfg["prefill_ports_path"],
+            )
+            self.mtp_catchup = self.open_session(
+                self.model_dir / mtp_cfg["catchup_path"],
+                ports_path=self.model_dir / mtp_cfg["catchup_ports_path"],
+                dummy_all_caches=True,
+            )
+            self.mtp_decode = self.open_session(
+                self.model_dir / mtp_cfg["decode_path"],
+                ports_path=self.model_dir / mtp_cfg["decode_ports_path"],
+                dummy_all_caches=True,
+            )
+            self.mtp_prefill.require_outputs(("mtp_hidden_states",))
+            self.mtp_catchup.require_outputs(("mtp_hidden_states",))
+            self.mtp_decode.require_outputs(("logits", "mtp_hidden_states"))
+            self.mtp_prefill.bind_shared_caches(self.mtp_catchup)
+            self.mtp_prefill.bind_shared_caches(self.mtp_decode)
+            self.mtp_prefill_length = int(self.mtp_prefill.input_shape("target_hidden")[1])
+            if self.mtp_catchup.input_shape("target_hidden")[1] != self.num_draft_tokens:
+                raise ValueError(
+                    f"MTP catchup graph width {self.mtp_catchup.input_shape('target_hidden')[1]} "
+                    f"does not match mtp.num_draft_tokens {self.num_draft_tokens}"
+                )
+            if self.mtp_decode.input_shape("target_hidden")[1] != 1:
+                raise ValueError("The MTP decode graph must accept one token")
 
         tokenizer_dir = self.model_dir / config["tokenizer_dir"]
         self.tokenizer = build_tokenizer_from_dir(tokenizer_dir)
@@ -93,8 +178,21 @@ class Qwen3_5Model(SessionOwner):
         return encoded["input_ids"]
 
     def reset_state(self) -> None:
-        self.prefill.reset_caches()
-        self.prefill.bind_shared_caches(self.decode)
+        state_pool = getattr(self, "state_pool", None)
+        if state_pool is not None:
+            state_pool.reset()
+        else:
+            self.prefill.reset_caches()
+            self.prefill.bind_shared_caches(self.decode)
+        mtp_prefill = getattr(self, "mtp_prefill", None)
+        if mtp_prefill is not None:
+            mtp_prefill.reset_caches()
+            mtp_catchup = getattr(self, "mtp_catchup", None)
+            if mtp_catchup is not None:
+                mtp_prefill.bind_shared_caches(mtp_catchup)
+            mtp_decode = getattr(self, "mtp_decode", None)
+            if mtp_decode is not None:
+                mtp_prefill.bind_shared_caches(mtp_decode)
 
     @torch.inference_mode()
     def generate(
@@ -112,6 +210,7 @@ class Qwen3_5Model(SessionOwner):
         presence_penalty: float = 0.0,
         frequency_penalty: float = 0.0,
         seed: int | None = None,
+        use_mtp: bool = True,
     ) -> tuple[str, dict[str, Any]]:
         """Generate from a prompt, or from embeddings plus M-RoPE positions for images."""
         if (prompt is None) == (inputs_embeds is None):
@@ -146,6 +245,34 @@ class Qwen3_5Model(SessionOwner):
         next_position = int(position_ids.max()) + 1
 
         self.reset_state()
+        if use_mtp and getattr(self, "mtp_decode", None) is not None:
+            return generate_mtp_tokens(
+                prefill=self.prefill,
+                verify=self.verify,
+                decode=self.decode,
+                mtp_prefill=self.mtp_prefill,
+                mtp_catchup=self.mtp_catchup,
+                mtp_decode=self.mtp_decode,
+                state_pool=self.state_pool,
+                embedding_weight=self.embedding_weight,
+                embeddings=embeddings,
+                position_ids=position_ids,
+                next_position=next_position,
+                prompt_ids=prompt_ids,
+                input_length=input_length,
+                context_length=self.context_length,
+                prefill_length=self.prefill_length,
+                mtp_prefill_length=self.mtp_prefill_length,
+                num_draft_tokens=self.num_draft_tokens,
+                verify_length=self.verify_length,
+                limit=limit,
+                generation=generation,
+                sampler=sampler,
+                eos_ids=self.eos_ids,
+                tokenizer=self.tokenizer,
+                total_start=total_start,
+            )
+
         # The recurrent branch multiplies by 1 for real tokens and 0 for padding.
         token_offsets = torch.arange(self.prefill_length)[None, :]
         start = time.perf_counter()
@@ -167,6 +294,8 @@ class Qwen3_5Model(SessionOwner):
             logits = self.prefill.run_named(inputs, outputs=("logits",))["logits"]
         prefill_seconds = time.perf_counter() - start
 
+        state_pool = getattr(self, "state_pool", None)
+
         def decode_step(token_id: int, past_length: int) -> torch.Tensor:
             token_embeddings = F.embedding(torch.tensor([[token_id]]), self.embedding_weight)
             positions = torch.full(
@@ -183,7 +312,10 @@ class Qwen3_5Model(SessionOwner):
                 "current": torch.tensor([1], dtype=torch.int32),
                 "linear_mask": torch.ones((1, 1), dtype=torch.float16),
             }
-            return self.decode.run_named(inputs, outputs=("logits",))["logits"]
+            step_logits = self.decode.run_named(inputs, outputs=("logits",))["logits"]
+            if state_pool is not None:
+                state_pool.sync_from_decode()
+            return step_logits
 
         return generate_tokens(
             logits,
@@ -213,6 +345,7 @@ class Qwen3_5Model(SessionOwner):
         presence_penalty: float = 0.0,
         frequency_penalty: float = 0.0,
         seed: int | None = None,
+        use_mtp: bool = True,
     ) -> tuple[str, dict[str, Any]]:
         if self.dynamic_vision_session is None:
             raise ValueError("This package has no vision graphs")
@@ -278,6 +411,7 @@ class Qwen3_5Model(SessionOwner):
             presence_penalty=presence_penalty,
             frequency_penalty=frequency_penalty,
             seed=seed,
+            use_mtp=use_mtp,
         )
         stats["vision_seconds"] = vision_seconds
         stats["total_seconds"] = time.perf_counter() - total_start
