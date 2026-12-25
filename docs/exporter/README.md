@@ -10,6 +10,7 @@ Start with [Exporter Development](../development.md) for the complete integratio
 | [Graph Optimization](optimization.md) | How to improve a correct graph | Fusion, static computation, output pruning, 64-element alignment, verification and worked cases |
 | [Export Debugging](debugging.md) | How to locate and verify a failure | Export/compile errors, numerical comparisons, cache/RoPE/mask/slice checks, quantization regressions |
 | [Craft MLIR Backend](craft.md) | Native XH2 Craft backend | Native Craft compilation, component lifecycle, parameter/weight binding, diagnostic IR, precision, limits |
+| [XH2 MoE M>1 Parity Report](xh2_moe_block_m_parity_report.md) | Vendor-facing diagnosis of `xh2.moe_block` M=1 vs M>1 accumulation drift | Generated TE command diff, ruled-out knobs, minimal repro, requested compiler fix |
 
 Read a guide for its responsibility; use links for the exact Craft contract or implementation detail instead of maintaining copies of the same rules. Checklists summarize acceptance and link to the owning guide. Debugging examples show how to test a contract rather than redefining it.
 
