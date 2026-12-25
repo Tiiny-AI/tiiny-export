@@ -89,6 +89,31 @@ Make `xh2.moe_block` **row-independent in accumulation order for M>1**, i.e. pro
 
 Acceptance test for any fix: evaluate `Qwen4MoeSparseMLP` layer-0 at M=1 and M=8 on identical row-0 input (and full Qwen4-35B-A3B greedy decode vs `verify_2/3/4` on `Explain in two sentences why the sky is blue.` with `enable_thinking=False`) and require `maxdiff == 0.0` on `topk_indices` and `hidden_nextn`.
 
+
+## 7b. Can the vendor fix it without losing batched performance?
+
+**Yes — the generated C++ indicates weight traffic is not what the wide command saves.**
+
+Static command counts across all 14 `output.cpp.split_cpp/*.cpp` partitions of the isolated layer-0 MLP:
+
+| Command | M=1 | M=8 |
+|---|---|---|
+| `xh2.load_cmd` (weight/activation staging) | 99 | 102 |
+| `xh2.tensor_cmd` (TE matrix issues) | 93 | 87 |
+| `xh2.dma_sm2wb_cmd` | 840 | 840 |
+| `xh2.sync_cmd` | 1682 | 1865 |
+
+DDR weight-load count is essentially identical (99 vs 102) and `dma_sm2wb` is identical (840 vs 840); M=8 actually emits ~183 **more** `sync_cmd`. The wide `ft_in_d2_w=8` command does not halve weight loads — it packs 8 rows into one TE issue to get more useful compute per issue (the actual speedup), at the cost of changing K-chunk issue order.
+
+Therefore the recommended vendor fix preserves performance:
+
+1. Keep SM weight tile residency / hoisted `xh2_load_cmd` exactly as today (~100 loads).
+2. Emit the **M=1 narrow command sequence** (`ft_in_d2_w=1, ft_in_d3_h=32, kernel_num_no_m1=8`, 8 narrow K-chunk issues) for each row (or row group), reading the **same resident SM weight tile** across those narrow issues.
+3. Since MoE is DDR-weight-bandwidth-bound across 256 experts, the extra TE issue count per row is small relative to weight DMA and should be mostly hidden by the existing weight prefetch pipeline.
+4. Expose this as a compile option (`--moe-stable-output` / `MoeBlock` attribute) so callers can choose exact M=1-order accumulation with full weight reuse, keeping the current fused wide path for workloads that do not require bitwise parity.
+
+This gives bitwise row independence **and** keeps the batched weight reuse that makes `xh2.moe_block` faster than unrolled M=1 blocks.
+
 ## 8. Related public issue (for context)
 
 `Tiiny-AI/tiiny-export#10` reports a near-flat next-token distribution at one step of exported `qwen3_4b` (both prefill and single-token decode), where the HF checkpoint is certain. Not confirmed to be the same root cause, but worth checking whether the same MoE/HMCC layout-sensitive lowering is involved.
