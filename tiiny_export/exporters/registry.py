@@ -98,6 +98,11 @@ _EXPORTER_SPECS: dict[str, ExporterSpec] = {
         "tiiny_export.exporters.llm.ministral3.exporter",
         transformers_require_min="5.0.0",
     ),
+    "muse_glimmer_1_5_30b": ExporterSpec(
+        "tiiny_export.exporters.llm.muse_glimmer.exporter",
+        transformers_require_min="5.27.1",
+        exporter_kwargs=("context_length", "dflash2"),
+    ),
     "gpt_oss_20b": ExporterSpec(
         "tiiny_export.exporters.llm.gpt_oss.exporter",
         transformers_require_min="4.57.6",
@@ -381,6 +386,9 @@ def create_exporter(
         raise ValueError(f"{model_type} does not yet support --weight-bits {weight_bits}; use 4 or 8")
     if act_bits is not None and "act_bits" not in spec.exporter_kwargs:
         raise ValueError(f"{model_type} does not yet support --act-bits {act_bits}")
+    for key in ("context_length", "dflash2"):
+        if (exporter_kwargs or {}).get(key) is not None and key not in spec.exporter_kwargs:
+            raise ValueError(f"{model_type} does not support --{key.replace('_', '-')}")
 
     spec.check_transformers_version()
 
