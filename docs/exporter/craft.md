@@ -119,7 +119,7 @@ registry.register_constant("model.rotary.cos", build_rope_cos)
 Activations and norms run in FP16; linear projections follow the fixed default quantization policy (`exporter-porting-style` R6):
 
 - Default: 4-bit SSFP weights (`--int8` selects 8-bit).
-- `--quant-groups` allows per-group overrides (e.g., `attention=8,ffn=4,moe=4`). Unsupported group names or bit widths fail explicitly.
+- `--quant-groups` allows per-group overrides (e.g., `attention=8,ffn=4,moe=4` for Gemma 4; accepted names differ by model family). Unsupported group names or bit widths fail explicitly.
 - Native `FlashAttention` uses 8-bit Q/K/V/P by default and applies causal masking internally from `past_seq_length` and `current_input_length` without materializing an explicit causal mask tensor.
 
 ## Runtime Responsibilities
