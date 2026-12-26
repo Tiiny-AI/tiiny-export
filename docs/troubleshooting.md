@@ -8,6 +8,7 @@ Keep `output/<package>/logs/`, `artifacts.json`, the failing command, and the mo
 | Model load failure | model directory, tokenizer, `transformers` version | inspect registry and model-page limits |
 | Craft compile failure | stage log under `latest/logs/`, diagnostic IR under `components/<stage>/ir/` | fix configuration/input and rerun the failed stage |
 | Package has missing artifacts | `artifacts.json` manifest keys | complete missing stages, then run `package` |
+| Qwen3-4B output flat or garbled at some steps, though the source checkpoint is confident ([#10](https://github.com/Tiiny-AI/tiiny-export/issues/10)) | 4-bit (default) FFN weight quantization error | re-export with `--quant-groups "attention=4,ffn=8"` or `--int8`, using a new `--output-name` |
 | Numerical mismatch | bucket, dtype, mask, RoPE/cache | compare native PyTorch → Craft `Session` → compiled HMM |
 
 For component-level failure isolation and numerical comparisons, read [Export Debugging](exporter/debugging.md). For state/layout issues, read [Attention State and Layout Checks](exporter/debugging.md#attention-state-and-layout); for tail kernels and weight-group failures, read [NPU Vector Alignment](exporter/optimization.md#npu-vector-alignment).
