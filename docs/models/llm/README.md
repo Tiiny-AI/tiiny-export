@@ -19,5 +19,6 @@ Select a family page for supported model types, stages, bucket capacities, and e
 | [Qwen3 MoE-VL](qwen3_moe_vl.md) | `qwen3_vl_30b_a3b` | `llm.qwen3_moe_vl` | `craft` |
 | [Qwen3.5](qwen3_5.md) | `qwen3_5_0.8b`, `qwen3_5_2b`, `qwen3_5_4b`, `qwen3_5_9b`, `qwen3_5_9b_mtp`, `qwen3_5_27b` | `llm.qwen3_5` | `craft` |
 | [Qwen3.5 / 3.6 MoE](qwen3_5_moe.md) | `qwen3_5_35b_a3b`, `qwen3_6_35b_a3b` | `llm.qwen3_5_moe` | `craft` |
+| [Qwen4 MoE](qwen4_moe.md) | `qwen4_35b_a3b`, `qwen4_35b_a3b_256k` | `llm.qwen4_moe` | `craft` |
 
 Start with [Getting Started](../../getting-started.md) and [CLI Reference](../../reference/cli.md). For shared input contracts and RoPE layouts, see [LLM ABI](../common/llm-abi.md) and [RoPE Conventions](../common/rope.md). Native Craft exporters standardize weights under `<component>/{weights.bin,weights.bin.json,<stem>.hmm}` with `config.json` `weight_manifests`.

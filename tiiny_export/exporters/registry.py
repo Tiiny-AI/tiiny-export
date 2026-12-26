@@ -82,6 +82,16 @@ _EXPORTER_SPECS: dict[str, ExporterSpec] = {
         "tiiny_export.exporters.llm.qwen3_5_moe.exporter",
         transformers_require_min="5.0.0",
     ),
+    "qwen4_35b_a3b": ExporterSpec(
+        "tiiny_export.exporters.llm.qwen4_moe.exporter",
+        "Qwen4MoeExporter",
+        "qwen4_35b_a3b",
+    ),
+    "qwen4_35b_a3b_256k": ExporterSpec(
+        "tiiny_export.exporters.llm.qwen4_moe.exporter",
+        "Qwen4MoeExporter",
+        "qwen4_35b_a3b_256k",
+    ),
     "qwen3_6_35b_a3b": ExporterSpec(
         "tiiny_export.exporters.llm.qwen3_5_moe.exporter",
         transformers_require_min="5.0.0",
