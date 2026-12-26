@@ -159,6 +159,7 @@ def test_qwen35_mtp_specs_groups_and_config_builder(monkeypatch, tmp_path: Path)
 
 
 def test_qwen35_mtp_missing_weights_rejected(tmp_path: Path) -> None:
+    pytest.importorskip("tiiny_ir")
     from tiiny_export.exporters.llm.qwen3_5.craft.model import Qwen35CraftConfig
 
     _write_qwen35_config(tmp_path, mtp_layers=1)
@@ -180,6 +181,7 @@ def test_qwen35_mtp_missing_weights_rejected(tmp_path: Path) -> None:
 
 
 def test_qwen35_precision_supports_mtp_quant_group() -> None:
+    pytest.importorskip("tiiny_ir")
     from tiiny_export.core.quantization import parse_quant_groups
     from tiiny_export.exporters.llm.qwen3_5.craft.graph import Qwen35Precision
 
@@ -333,6 +335,7 @@ def _named_results(program, raw_result) -> dict[str, torch.Tensor]:
 
 
 def test_tier1_verify_linear_matches_decode_and_mtp_matches_pytorch() -> None:
+    pytest.importorskip("tiiny_craft")
     import tiiny_ir as tir
 
     import tiiny_craft as craft
@@ -751,6 +754,7 @@ def test_tier1_real_qwen35_9b_mtp_matches_pytorch() -> None:
 
 
 def test_seven_graph_binding_registry_merge_shares_lm_head() -> None:
+    pytest.importorskip("tiiny_craft")
     from tiiny_craft.weights.registry import BindingRegistry
     from tiiny_export.exporters.llm.qwen3_5.craft.graph import (
         Qwen35GDNCommitGraph,

@@ -172,6 +172,12 @@ profile = "black"
 line_length = 120
 ensure_newline_before_comments = true
 
+[tool.pytest.ini_options]
+# The vendored tiiny_example tests need that package installed (see its README); run them from its directory.
+testpaths = ["tests"]
+# tests/ imports the repo-root `scripts` package.
+pythonpath = ["."]
+
 # ── uv ───────────────────────────────────────────────────────────────
 [tool.uv]
 package = true
