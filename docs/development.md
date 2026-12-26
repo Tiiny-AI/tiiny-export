@@ -10,7 +10,7 @@ An exporter delivers a compilable, packageable, restartable artifact set. Start 
 4. Implement the NPU path under `<model>/craft/` using [Native Craft Backend](exporter/craft.md): declare graphs in `GraphBuilder` modules (`common/craft/graph.py`), implement `CraftExportPipeline.graph_entries()`, bind weights via `CraftWeightResolver` (`common/craft/weights.py`), and publish `CraftBuildGroup` specs in `craft/specs.py` with `make_craft_bundle_exporter`.
 5. Compare native vs Craft graph and compiled HMM outputs across affected buckets and tile boundaries. Use [Export Debugging](exporter/debugging.md) to locate differences.
 6. Apply [Graph Optimization](exporter/optimization.md) where compiler evidence shows a benefit, then repeat affected correctness and compile checks.
-7. Register the model type in [registry.py](../tiiny_export/exporters/registry.py), preserving version bounds and lazy imports. Run `ruff` and the `tests/` suite (architecture guards, spec discovery, and config-builder golden snapshots), and add or update the [model page](contributing.md).
+7. Register the model type in [registry.py](../tiiny_export/exporters/registry.py), preserving version bounds and lazy imports. Run `ruff check tiiny_export` and `pytest` (the `tests/` suite: architecture guards, spec discovery, and config-builder golden snapshots), and add or update the [model page](contributing.md).
 8. Verify stage reruns, expected-path behavior, asset handling, and complete packaging from the manifest. Test the resulting runtime config and required asset paths.
 
 ## Detailed Responsibilities
