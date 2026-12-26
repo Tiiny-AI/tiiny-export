@@ -13,17 +13,24 @@ from safetensors.torch import save_file
 
 from tiiny_export.exporters.common.craft.weights import CraftWeightResolver
 
+from ..assets import archive_identity
+
 
 PARAKEET_PREFIX = "parakeet_tdt."
 
 
 def ensure_safetensors_from_nemo(nemo_path: Path, out_sf_path: Path) -> Path:
-    """Extract model_weights.ckpt from a .nemo tar archive and convert to safetensors."""
-    if out_sf_path.is_file() and out_sf_path.stat().st_mtime >= nemo_path.stat().st_mtime:
+    """Extract model_weights.ckpt from a .nemo tar archive and convert to safetensors.
+
+    The result goes in a per-archive subdirectory of ``out_sf_path``'s parent, so checkpoints
+    sharing one cache directory never reuse each other's conversion.
+    """
+    out_sf_path = out_sf_path.parent / archive_identity(nemo_path) / out_sf_path.name
+    if out_sf_path.is_file():
         return out_sf_path
     out_sf_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_ckpt = out_sf_path.with_suffix(".ckpt")
-    if not tmp_ckpt.is_file() or tmp_ckpt.stat().st_mtime < nemo_path.stat().st_mtime:
+    if not tmp_ckpt.is_file():
         with tarfile.open(nemo_path) as tar:
             member = next(m for m in tar.getmembers() if m.name.endswith("model_weights.ckpt"))
             with tar.extractfile(member) as src, tmp_ckpt.with_suffix(".tmp").open("wb") as dst:
