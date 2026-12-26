@@ -9,7 +9,8 @@ from ..specs import DRAFT_BUCKETS, MuseConfig
 
 
 def build_component_specs(cfg: MuseConfig) -> list[ComponentSpec]:
-    buckets = {"vision_encoder": (cfg.image_size,), "llm": cfg.input_sequence_lengths}
+    vision_bucket = cfg.vision_patch_capacity if cfg.vision_patch_capacity is not None else cfg.image_size
+    buckets = {"vision_encoder": (vision_bucket,), "llm": cfg.input_sequence_lengths}
     if cfg.dflash2:
         buckets.update(DRAFT_BUCKETS, assistant=(16,))
     return [
@@ -19,12 +20,15 @@ def build_component_specs(cfg: MuseConfig) -> list[ComponentSpec]:
 
 
 def build_groups(cfg: MuseConfig, *, vision_fn, text_fn, assistant_fn, int8, quant_groups) -> list[CraftBuildGroup]:
+    vision_params = {"image_size": cfg.image_size, "expected_num_layers": cfg.vision_layers}
+    if cfg.vision_patch_capacity is not None:
+        vision_params["patch_capacity"] = cfg.vision_patch_capacity
     groups = [
         CraftBuildGroup(
             name="vision_encoder",
             components=("vision_encoder",),
             export_fn=vision_fn,
-            params={"image_size": cfg.image_size, "expected_num_layers": cfg.vision_layers},
+            params=vision_params,
             checkpoint_configs=("config.json",),
         ),
         CraftBuildGroup(

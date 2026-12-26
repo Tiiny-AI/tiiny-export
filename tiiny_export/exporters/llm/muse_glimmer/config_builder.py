@@ -6,8 +6,9 @@ from .specs import MuseConfig
 
 
 def add_vision_config(config: dict, cfg: MuseConfig, registry: ArtifactRegistry, relative_path) -> None:
-    path = registry.get_hmm("vision_encoder", cfg.image_size)
-    ports = registry.get_craft_port("vision_encoder", cfg.image_size)
+    vision_key = cfg.vision_patch_capacity if cfg.vision_patch_capacity is not None else cfg.image_size
+    path = registry.get_hmm("vision_encoder", vision_key)
+    ports = registry.get_craft_port("vision_encoder", vision_key)
     if not path or not ports or registry.get_craft_component("vision_encoder") is None:
         raise RuntimeError("Missing native Muse Glimmer vision encoder or port metadata")
     config.update(
@@ -16,6 +17,11 @@ def add_vision_config(config: dict, cfg: MuseConfig, registry: ArtifactRegistry,
         vision_ports_path=relative_path(ports),
         image_size=cfg.image_size,
     )
+    if cfg.vision_patch_capacity is not None:
+        config.update(
+            patch_capacity=cfg.vision_patch_capacity,
+            max_image_tokens=cfg.vision_patch_capacity // 4,
+        )
 
 
 def add_draft_config(config: dict, registry: ArtifactRegistry, relative_path) -> None:

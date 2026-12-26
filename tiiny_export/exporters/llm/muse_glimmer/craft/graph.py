@@ -8,7 +8,7 @@ from tiiny_export.exporters.common.craft import kv_cache_ports
 from .model import GlobalLayer, Head, LocalLayer
 
 
-def build_decoder(cfg, seq, context, precision, *, taps=()):
+def build_decoder(cfg, seq, context, precision, *, taps=(), argmax_only: bool = False):
     features = {}
     cfg.validate(context, (seq,))
     bindings = nn.ModelBindings()
@@ -39,8 +39,9 @@ def build_decoder(cfg, seq, context, precision, *, taps=()):
             hidden = graph.call(stage, hidden, past, current, outputs=1)
         if index in taps:
             features[f"tap_{index}"] = hidden
-    head = bindings.bind_model(Head(cfg, precision.head_weights))
-    return graph.build({"logits": graph.call(head, hidden, current, outputs=1), **features}), bindings.finish()
+    head = bindings.bind_model(Head(cfg, precision.head_weights, argmax_only=argmax_only))
+    out_key = "next_token" if argmax_only else "logits"
+    return graph.build({out_key: graph.call(head, hidden, current, outputs=1), **features}), bindings.finish()
 
 
 def build_vision(theta, layers):
@@ -91,7 +92,7 @@ def build_assistant():
     return graph.build({"proposal": proposal, "gate": gate}), bindings.finish()
 
 
-def build_verify(cfg, width, context, precision, *, rolling):
+def build_verify(cfg, width, context, precision, *, rolling, argmax_only: bool = False):
     from ..specs import TAPS
     from .verifier import FINISH, BlockHead, GlobalRow, LocalRow, MaskedLocal, PairHead, Project
 
@@ -149,8 +150,13 @@ def build_verify(cfg, width, context, precision, *, rolling):
         if i in TAPS:
             outputs[f"tap_{i}"] = hidden
     bits = precision.head_weights
-    head = PairHead(cfg, bits) if width == 2 else BlockHead(cfg, bits, width)
-    outputs["logits"] = graph.call(bindings.bind_model(head), hidden, outputs=1)
+    head = (
+        PairHead(cfg, bits, argmax_only=argmax_only)
+        if width == 2
+        else BlockHead(cfg, bits, width, argmax_only=argmax_only)
+    )
+    out_key = "next_tokens" if argmax_only else "logits"
+    outputs[out_key] = graph.call(bindings.bind_model(head), hidden, outputs=1)
     return graph.build(outputs), bindings.finish()
 
 

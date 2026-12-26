@@ -181,8 +181,29 @@ class MuseVisionPipeline(CraftExportPipeline):
 
 
 def export_vision_craft_bundle(
-    *, model_dir, model_name, output_dir, cache_dir, image_size, expected_num_layers, debug_dir=None
+    *,
+    model_dir,
+    model_name,
+    output_dir,
+    cache_dir,
+    image_size,
+    expected_num_layers,
+    patch_capacity=None,
+    debug_dir=None,
 ):
+    if patch_capacity is not None:
+        from .vision_dynamic import export_muse_vision_bundle
+
+        return export_muse_vision_bundle(
+            model_dir=model_dir,
+            model_name=model_name,
+            output_dir=output_dir,
+            cache_dir=cache_dir,
+            patch_capacity=patch_capacity,
+            window=256,
+            bits=8,
+            debug_dir=debug_dir,
+        )
     pipeline = MuseVisionPipeline(
         model_dir=model_dir, model_name=model_name, image_size=image_size, expected_num_layers=expected_num_layers
     )

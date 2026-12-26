@@ -7,7 +7,7 @@ from tiiny_export.exporters.common.text_exporter import BaseTextLLMExporter
 
 from .config_builder import add_draft_config, add_vision_config
 from .craft.specs import build_component_specs, build_groups
-from .specs import DEFAULT_CONTEXT, MODELS, parse_context
+from .specs import DEFAULT_CONTEXT, MODELS, parse_context, parse_vision_patch_capacity
 
 
 class MuseGlimmerExporter(BaseTextLLMExporter):
@@ -23,6 +23,7 @@ class MuseGlimmerExporter(BaseTextLLMExporter):
         model_dir: str | None = None,
         context_length: int | str = DEFAULT_CONTEXT,
         dflash2: str | None = None,
+        vision_patch_capacity: int | str | None = None,
         int8: bool = False,
         quant_groups: dict | None = None,
     ):
@@ -35,7 +36,12 @@ class MuseGlimmerExporter(BaseTextLLMExporter):
             dflash2 = str(path)
         super().__init__(
             model_type,
-            config=replace(MODELS[model_type], context_length=parse_context(context_length), dflash2=dflash2),
+            config=replace(
+                MODELS[model_type],
+                context_length=parse_context(context_length),
+                dflash2=dflash2,
+                vision_patch_capacity=parse_vision_patch_capacity(vision_patch_capacity),
+            ),
             project_root=project_root,
             work_dir=work_dir,
             output_dir=output_dir,

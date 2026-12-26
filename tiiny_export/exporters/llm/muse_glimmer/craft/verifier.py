@@ -7,6 +7,7 @@ from tiiny_craft import (
     Tensor,
     TensorTransform,
     add,
+    argmax,
     concat,
     mul,
     nn,
@@ -169,14 +170,16 @@ class MaskedLocal(DecoderLayer):
 class PairHead(Head):
     def forward(self, hidden: Tensor) -> Tensor:
         scores = self.lm_head(self.norm(hidden))
+        if self.argmax_only:
+            return argmax(scores, dim=-1, keepdim=False)
         return mul(tanh(mul(scores, self.factor)), self.cap)
 
 
 class BlockHead(Head):
     """Reproduce the two 3328-channel partial sums used by the one-token head."""
 
-    def __init__(self, cfg, bits, width):
-        super().__init__(cfg, bits)
+    def __init__(self, cfg, bits, width, *, argmax_only: bool = False):
+        super().__init__(cfg, bits, argmax_only=argmax_only)
         if cfg.hidden_size % 128:
             raise ValueError("The split output head needs two 64-aligned halves")
         half = cfg.hidden_size // 2
@@ -199,7 +202,11 @@ class BlockHead(Head):
         for channels, take in zip(self.channels, self.weight_slices, strict=True):
             weights = SSFPLinearWeights(take(mantissa), take(scale), None)
             sums.append(self.partial(channels(x), weights))
-        scores = mul(tanh(mul(add(*sums), self.factor)), self.cap)
+        raw = add(*sums)
+        if self.argmax_only:
+            tokens = argmax(raw, dim=-1, keepdim=False)
+            return self.rows(tokens) if self.extend else tokens
+        scores = mul(tanh(mul(raw, self.factor)), self.cap)
         return self.rows(scores) if self.extend else scores
 
 

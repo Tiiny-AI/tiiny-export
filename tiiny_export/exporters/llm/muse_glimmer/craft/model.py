@@ -19,6 +19,7 @@ from tiiny_craft import (
     Tensor,
     TensorTransform,
     add,
+    argmax,
     gather,
     mul,
     nn,
@@ -272,11 +273,12 @@ class GlobalLayer(DecoderLayer):
 
 
 class Head(nn.Model):
-    def __init__(self, cfg, bits):
+    def __init__(self, cfg, bits, *, argmax_only: bool = False):
         self.norm = nn.RMSNorm(cfg.hidden_size, eps=cfg.rms_norm_eps)
         self.lm_head = nn.Linear(cfg.hidden_size, cfg.vocab_size, bias=False, bits=bits)
         self.cap = cfg.final_logit_softcapping
         self.factor = cfg.output_multiplier / self.cap
+        self.argmax_only = bool(argmax_only)
         self.set_checkpoint_bindings(
             {
                 "norm.weight": CheckpointBinding("model.language_model.norm.weight", absolute=True),
@@ -286,4 +288,7 @@ class Head(nn.Model):
 
     def forward(self, hidden: Tensor, current: Tensor) -> Tensor:
         logits = self.lm_head(self.norm(gather(hidden, sub(current, 1), dim=1)))
+        if self.argmax_only:
+            # Softcap tanh(logits * factor) * cap is strictly monotonic for positive factor/cap.
+            return argmax(logits, dim=-1, keepdim=False)
         return mul(tanh(mul(logits, self.factor)), self.cap)
