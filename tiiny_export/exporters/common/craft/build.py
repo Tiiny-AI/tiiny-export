@@ -84,6 +84,21 @@ def _build_directory(destination: Path):
         raise
 
 
+_WEIGHT_SUFFIXES = frozenset({".safetensors", ".bin", ".pt", ".pth", ".ckpt", ".nemo"})
+
+
+def _checkpoint_files(model_dir: Path) -> dict[str, list[int]]:
+    """Size and mtime of each weight file, so that replaced weights are not reused."""
+    paths = [model_dir] if model_dir.is_file() else model_dir.rglob("*")
+    files = {}
+    for path in sorted(paths):
+        if path.suffix in _WEIGHT_SUFFIXES and path.is_file():
+            status = path.stat()
+            name = path.name if path == model_dir else path.relative_to(model_dir).as_posix()
+            files[name] = [status.st_size, status.st_mtime_ns]
+    return files
+
+
 def craft_request(exporter, spec: ComponentSpec) -> dict:
     """Match the complete group request, excluding scheduling and storage locations."""
     group = next(g for g in craft_build_groups(exporter).values() if spec.name in g.components)
@@ -103,15 +118,7 @@ def craft_request(exporter, spec: ComponentSpec) -> dict:
         relative: hashlib.sha256((Path(exporter.model_dir) / relative).read_bytes()).hexdigest()
         for relative in group.checkpoint_configs
     }
-    sources = {
-        path
-        for relative in group.checkpoint_configs
-        for path in (Path(exporter.model_dir) / relative).parent.rglob("*.safetensors")
-    }
-    params["checkpoint_files"] = {
-        str(path.relative_to(exporter.model_dir)): [path.stat().st_size, path.stat().st_mtime_ns]
-        for path in sorted(sources)
-    }
+    params["checkpoint_files"] = _checkpoint_files(Path(exporter.model_dir))
     return json.loads(json.dumps(params, sort_keys=True))
 
 
