@@ -25,11 +25,12 @@ def _voice_model_output(last_hidden_state, past_key_values, hidden_states=None, 
     return OrderedDict(last_hidden_state=last_hidden_state, past_key_values=past_key_values)
 
 
-def _voice_metadata(scales):
-    if scales is None:
-        return VOICE_CACHE_METADATA
-    digest = hashlib.sha256(scales.numpy().tobytes()).hexdigest()
-    return {**VOICE_CACHE_METADATA, "text_key_scale_sha256": digest}
+def _voice_metadata(source, scales):
+    # A converted prompt is reusable only for the same source prompt and key scaling.
+    metadata = {**VOICE_CACHE_METADATA, "source_sha256": hashlib.sha256(Path(source).read_bytes()).hexdigest()}
+    if scales is not None:
+        metadata["text_key_scale_sha256"] = hashlib.sha256(scales.numpy().tobytes()).hexdigest()
+    return metadata
 
 
 def export_voice(source, target, *, text_key_scales=None):
@@ -73,7 +74,7 @@ def export_voice(source, target, *, text_key_scales=None):
                 value = np.pad(value, ((0, 0), (0, 0), (0, (-value.shape[2]) % 64), (0, 0)))
             packed = cast_fp_data_to_act_hmfp_data(value, "g32e8", axis, out_dtype=np.int8)
             tensors[name] = torch.from_numpy(np.ascontiguousarray(packed))
-    save_file(tensors, target, metadata=_voice_metadata(text_key_scales))
+    save_file(tensors, target, metadata=_voice_metadata(source, text_key_scales))
 
 
 def export_voices(model_dir, output_dir, *, text_key_target):
@@ -95,12 +96,11 @@ def export_voices(model_dir, output_dir, *, text_key_target):
                 ]
             )
     target.mkdir(parents=True, exist_ok=True)
-    metadata = _voice_metadata(scales)
     for voice in voices:
         path = target / f"{voice.stem}.safetensors"
-        if path.is_file() and path.stat().st_mtime_ns >= voice.stat().st_mtime_ns:
+        if path.is_file():
             with safe_open(path, framework="pt") as prompt:
-                if prompt.metadata() == metadata:
+                if prompt.metadata() == _voice_metadata(voice, scales):
                     continue
         export_voice(voice, path, text_key_scales=scales)
 

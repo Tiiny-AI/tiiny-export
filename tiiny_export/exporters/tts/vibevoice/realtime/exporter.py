@@ -69,20 +69,15 @@ class VibeVoiceRealtimeExporter(BaseComponentPipelineExporter):
         return build_config(registry, self.hmm_target_dir)
 
     def _copy_model_assets(self):
-        from .assets import export_runtime_assets, export_voices
+        from .assets import export_runtime_assets
 
         root = Path(self.hmm_target_dir)
         text_model = self.artifact_registry.get_craft_component("text_model")
         target = text_model["request"].get("text_key_target") if text_model else None
-        if not all(
-            (root / name).is_file()
-            for name in ("embeddings.safetensors", "tokenizer/tokenizer.json", "latent_normalization.json")
-        ) or not list((root / "voices").glob("*.safetensors")):
-            export_runtime_assets(
-                self.model_dir, root, tokenizer_dir=getattr(self, "tokenizer_dir", None), text_key_target=target
-            )
-        else:
-            export_voices(self.model_dir, root, text_key_target=target)
+        # Always rewrite: files already in the package may come from another checkpoint.
+        export_runtime_assets(
+            self.model_dir, root, tokenizer_dir=getattr(self, "tokenizer_dir", None), text_key_target=target
+        )
 
     def _build_model_post_steps(self):
         return [self._copy_model_assets, self._write_craft_codec_metadata]
