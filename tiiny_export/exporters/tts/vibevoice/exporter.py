@@ -68,16 +68,8 @@ class VibeVoiceExporter(BaseComponentPipelineExporter):
     def _copy_model_assets(self):
         from .assets import export_runtime_assets
 
-        required = (
-            "embeddings.safetensors",
-            "tokenizer/tokenizer.json",
-            "metadata/config.json",
-            "metadata/preprocessor_config.json",
-            "metadata/latent_normalization.json",
-            "metadata/special_tokens.json",
-        )
-        if not all((Path(self.hmm_target_dir) / name).is_file() for name in required):
-            export_runtime_assets(self.model_dir, self.hmm_target_dir)
+        # Always rewrite: files already in the package may come from another checkpoint.
+        export_runtime_assets(self.model_dir, self.hmm_target_dir)
 
     def _build_model_post_steps(self):
         return [self._copy_codec_metadata, self._copy_model_assets]
