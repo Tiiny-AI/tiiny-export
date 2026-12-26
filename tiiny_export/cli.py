@@ -81,19 +81,25 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--whisper-model-dir", default=None, help="Local whisper-base checkpoint")
 
 
-def _add_run_args(parser: argparse.ArgumentParser, *, allow_skip_stages: bool = True) -> None:
-    parser.add_argument("--skip-postprocess", action="store_true", help="Skip package/config post-processing")
-    parser.add_argument("--stages", type=str, default=None, help="Comma-separated stage names to include")
+def _add_run_args(parser: argparse.ArgumentParser, *, allow_skip_stages: bool = True, subcommand: bool = False) -> None:
+    # A subparser default overwrites a value given before the subcommand, so subparsers set no default.
+    flag_default = argparse.SUPPRESS if subcommand else False
+    value_default = argparse.SUPPRESS if subcommand else None
+    parser.add_argument(
+        "--skip-postprocess", action="store_true", default=flag_default, help="Skip package/config post-processing"
+    )
+    parser.add_argument("--stages", type=str, default=value_default, help="Comma-separated stage names to include")
     if allow_skip_stages:
         parser.add_argument(
             "--skip-stages",
             type=str,
-            default=None,
+            default=value_default,
             help="Comma-separated stage names to exclude",
         )
     parser.add_argument(
         "--reuse-artifacts",
         action="store_true",
+        default=flag_default,
         help="Load existing artifacts.json before running stages",
     )
 
@@ -105,11 +111,11 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command")
 
     export_parser = subparsers.add_parser("export", help="Run export stages and package a complete runtime config")
-    _add_run_args(export_parser)
+    _add_run_args(export_parser, subcommand=True)
 
     stage_parser = subparsers.add_parser("stage", help="Run only selected stages and update artifacts.json")
     stage_parser.add_argument("stage_names", help="Comma-separated stage names to run")
-    _add_run_args(stage_parser, allow_skip_stages=False)
+    _add_run_args(stage_parser, allow_skip_stages=False, subcommand=True)
     stage_parser.add_argument(
         "--package",
         action="store_true",
@@ -120,6 +126,7 @@ def build_parser() -> argparse.ArgumentParser:
     package_parser.add_argument(
         "--skip-postprocess",
         action="store_true",
+        default=argparse.SUPPRESS,
         help="Load artifacts.json but skip post-processing",
     )
 
@@ -215,9 +222,12 @@ def _list_stages(exporter) -> None:
 
 def main() -> None:
     setup_logging(logging.INFO)
-    args = build_parser().parse_args()
+    parser = build_parser()
+    args = parser.parse_args()
     set_ui_mode(args.ui)
     command = args.command or "export"
+    if command == "stage" and args.skip_stages:
+        parser.error("--skip-stages cannot be used with `stage`")
     if command in ("export", "stage"):
         try:
             check_compiler_environment()
