@@ -23,7 +23,7 @@ def copy_embedding_files(embeddings: dict[str, str], target_dir: str) -> None:
 def copy_tokenizer_files(model_dir: str, target_dir: str) -> None:
     os.makedirs(target_dir, exist_ok=True)
     for suffix in ("*.json", "*.txt", "*.jinja", "*.yaml", "*.mvn", "*.tiktoken"):
-        for file_path in glob.glob(os.path.join(model_dir, suffix)):
+        for file_path in glob.glob(os.path.join(glob.escape(model_dir), suffix)):
             if os.path.isfile(file_path):
                 dest = os.path.join(target_dir, os.path.basename(file_path))
                 logger.info("[postprocess] Copy tokenizer file: %s -> %s", file_path, dest)
