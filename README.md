@@ -127,10 +127,10 @@ tiiny-export \
 tiiny-export \
    --model-type qwen3_30b_a3b \
    --model-dir <path-to-hf-model> \
-   --quant-groups 'attention=8,ffn=4,moe=4'
+   --quant-groups 'attention=8,moe=4'
 ```
 
-`--quant-groups` applies to the exporter path and controls group-specific quantization.
+`--quant-groups` applies to the exporter path and controls group-specific quantization. Accepted group names differ by model family (Qwen3 MoE takes `attention` and `moe`, not `ffn`); see the [model page](docs/models/README.md).
 
 ## Output Directory
 
