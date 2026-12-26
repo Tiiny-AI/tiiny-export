@@ -31,12 +31,22 @@ def parse_context(value: str | int) -> int:
     raise ValueError("Muse context must be a multiple of 64 tokens from 2304 to 256K, e.g. 65536 or 128K")
 
 
+def parse_vision_patch_capacity(value: str | int | None) -> int | None:
+    if value is None:
+        return None
+    cap = int(str(value).strip())
+    if cap < 1024 or cap > 4096 or cap % 256 != 0:
+        raise ValueError("Muse vision patch capacity must be a multiple of 256 from 1024 to 4096, e.g. 4096")
+    return cap
+
+
 @dataclass(frozen=True)
 class MuseConfig(TextLLMExporterConfig):
     dflash2: str | None = None
     sliding_window: int = 2048
     vision_layers: int = 50
     image_size: int = 448
+    vision_patch_capacity: int | None = None
 
 
 MODELS = {

@@ -56,3 +56,15 @@ python -m scripts.muse_glimmer.smoke "$PACKAGE" --prompt "Describe this photo." 
 ```
 
 See the [CLI](../../reference/cli.md), [LLM ABI](../common/llm-abi.md) and [RoPE conventions](../common/rope.md).
+
+## Optional Extensions: Dynamic 4K W8 Vision & On-NPU `ArgMax`
+
+### Dynamic 4K W8 Vision (`--vision-patch-capacity`)
+
+Pass `--vision-patch-capacity 4096` (multiples of `256` from `1024` to `4096`) to opt into the dynamic multi-resolution W8 vision encoder (`craft/vision_dynamic.py`), which supports variable aspect ratios up to `4,096` patches (`1,024` projected image tokens). Leaving the flag unset preserves the default fixed `448×448` (`1,024`-patch) encoder.
+
+### On-NPU `ArgMax` (`argmax_only=True`) & Fused DFlash-2 Module
+
+`build_decoder(..., argmax_only=True)` and `build_verify(..., argmax_only=True)` return greedy token IDs (`"next_token"` / `"next_tokens"`) directly from the NPU instead of full `202,048`-vocab logits (`"logits"`), avoiding host logits transfer and CPU argmax when greedy decoding is used. Because `tanh(logits * factor) * cap` is strictly monotonic for positive `factor` and `cap`, the softcap is skipped in `argmax_only` mode without changing greedy tokens. The default (`argmax_only=False`) preserves full-logit outputs.
+
+`craft/dflash2_fused.py` provides the standalone 5-layer fused DFlash-2 draft graph declarations and export pipeline (`export_dflash2_bundle`).
