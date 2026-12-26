@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import tarfile
 import tempfile
@@ -31,8 +32,20 @@ def resolve_nemo_path(model_dir: str) -> str:
     return os.path.join(os.path.abspath(model_dir), archives[0])
 
 
-def _cache_dir() -> str:
-    cache = os.path.join(tempfile.gettempdir(), _CACHE_DIRNAME)
+def archive_identity(nemo_path: str | os.PathLike[str]) -> str:
+    """Cache key for data derived from one ``.nemo`` archive; changes when the archive does."""
+    stat = os.stat(nemo_path)
+    source = f"{os.path.realpath(nemo_path)}\0{stat.st_size}\0{stat.st_mtime_ns}"
+    return hashlib.sha256(source.encode()).hexdigest()[:16]
+
+
+def _cache_dir(nemo_path: str) -> str:
+    # Per user: the cached checkpoint is unpickled, so it must not come from a shared directory.
+    root = os.path.join(tempfile.gettempdir(), f"{_CACHE_DIRNAME}-{os.getuid()}")
+    os.makedirs(root, mode=0o700, exist_ok=True)
+    if os.lstat(root).st_uid != os.getuid():
+        raise PermissionError(f"Parakeet cache directory is owned by another user: {root}")
+    cache = os.path.join(root, archive_identity(nemo_path))
     os.makedirs(cache, exist_ok=True)
     return cache
 
@@ -48,24 +61,25 @@ def _extract_member(nemo_path: str, member: tarfile.TarInfo, dest_dir: str) -> s
 
 def extract_checkpoint(model_dir: str) -> str:
     """Extract ``model_weights.ckpt`` from the .nemo archive into temp cache."""
-    cached = os.path.join(_cache_dir(), CHECKPOINT_SUFFIX)
+    nemo_path = resolve_nemo_path(model_dir)
+    cache = _cache_dir(nemo_path)
+    cached = os.path.join(cache, CHECKPOINT_SUFFIX)
     if os.path.isfile(cached):
         return cached
-    nemo_path = resolve_nemo_path(model_dir)
     with tarfile.open(nemo_path) as tar:
         member = next((m for m in tar.getmembers() if m.name.endswith(CHECKPOINT_SUFFIX)), None)
     if member is None:
         raise FileNotFoundError(f"{CHECKPOINT_SUFFIX} not found inside {nemo_path}")
-    extracted = _extract_member(nemo_path, member, _cache_dir())
-    if extracted != cached:
-        os.replace(extracted, cached)
+    # Extract aside and rename, so an interrupted run cannot leave a truncated cache entry.
+    with tempfile.TemporaryDirectory(dir=cache) as staging:
+        os.replace(_extract_member(nemo_path, member, staging), cached)
     return cached
 
 
 def extract_vocab_assets(model_dir: str, target_dir: str) -> dict[str, str]:
     """Extract the SentencePiece assets from the .nemo archive into ``target_dir``."""
     nemo_path = resolve_nemo_path(model_dir)
-    work = os.path.join(_cache_dir(), "vocab")
+    work = os.path.join(_cache_dir(nemo_path), "vocab")
     os.makedirs(work, exist_ok=True)
     os.makedirs(target_dir, exist_ok=True)
 
@@ -82,9 +96,8 @@ def extract_vocab_assets(model_dir: str, target_dir: str) -> dict[str, str]:
         role = next(r for r, suffix in roles.items() if member.name.endswith(suffix))
         extracted = os.path.join(work, os.path.basename(member.name))
         if not os.path.isfile(extracted):
-            staged = _extract_member(nemo_path, member, work)
-            if staged != extracted:
-                os.replace(staged, extracted)
+            with tempfile.TemporaryDirectory(dir=work) as staging:
+                os.replace(_extract_member(nemo_path, member, staging), extracted)
         out[role] = extracted
 
     missing = sorted(set(roles) - set(out))
