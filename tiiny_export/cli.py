@@ -22,6 +22,8 @@ def _parse_csv(value: str | None) -> set[str] | None:
 def _add_common_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--model-type", required=True, choices=list_model_types(), help="Model type to export")
     parser.add_argument("--model-dir", default=None, help="Path to model directory (overrides config default)")
+    parser.add_argument("--context-length", help="Muse Glimmer context in tokens or K units (default 64K, max 256K)")
+    parser.add_argument("--dflash2", metavar="DIR", help="Include the local Muse Glimmer DFlash-2 assistant checkpoint")
     parser.add_argument("--project-root", default=os.getcwd())
     parser.add_argument("--work-dir", default="work_dirs")
     parser.add_argument("--output-dir", default="output")
@@ -163,6 +165,10 @@ def _resolve_output_dir_arg(value: str, project_root: str) -> str:
 
 def _build_exporter_kwargs(args: argparse.Namespace, project_root: str) -> dict[str, Any]:
     exporter_kwargs: dict[str, Any] = {}
+    if args.context_length is not None:
+        exporter_kwargs["context_length"] = args.context_length
+    if args.dflash2 is not None:
+        exporter_kwargs["dflash2"] = _resolve_project_local_path(args.dflash2, project_root)
     if args.extra_path is not None:
         exporter_kwargs["extra_path"] = _resolve_project_local_path(args.extra_path, project_root)
     if args.codec_dir is not None:
