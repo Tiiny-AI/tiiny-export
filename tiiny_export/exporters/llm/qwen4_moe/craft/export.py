@@ -49,9 +49,7 @@ class Qwen4MoeCraftPipeline(TextCraftPipeline):
 
     @cached_property
     def precision(self) -> Qwen4MoePrecision:
-        return Qwen4MoePrecision.from_quant(
-            int8=self.int8, quant_groups=self.quant_groups, cache_hmfp=self.cache_hmfp
-        )
+        return Qwen4MoePrecision.from_quant(int8=self.int8, quant_groups=self.quant_groups, cache_hmfp=self.cache_hmfp)
 
     def compile_options(self) -> tir.BuildOptions:
         return default_llm_build_options(

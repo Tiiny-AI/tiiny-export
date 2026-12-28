@@ -2,4 +2,5 @@
 
 from .ple import MmapQ4PLELookup
 
+
 __all__ = ["MmapQ4PLELookup"]

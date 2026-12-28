@@ -44,9 +44,7 @@ def _splitmix64(value: int) -> int:
     return (value ^ (value >> 31)) & _MASK64
 
 
-def build_layer_multipliers(
-    unigram_vocab_size: int, ngram_size: int, ple_layer_index: int, seed: int
-) -> list[int]:
+def build_layer_multipliers(unigram_vocab_size: int, ngram_size: int, ple_layer_index: int, seed: int) -> list[int]:
     max_long = (1 << 63) - 1
     multiplier_max = max_long // max(unigram_vocab_size, 1)
     half_bound = max(1, multiplier_max // 2)

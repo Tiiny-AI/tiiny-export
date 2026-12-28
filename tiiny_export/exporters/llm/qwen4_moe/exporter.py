@@ -69,8 +69,8 @@ class Qwen4MoeExporter(BaseTextLLMExporter):
         return export_vision_craft_bundle(**params)
 
     def _copy_tokenizer(self) -> None:
-        from pathlib import Path
         import shutil
+        from pathlib import Path
 
         model_path = Path(self.model_dir)
         compat_dir = model_path / "tokenizer-compat"
@@ -99,8 +99,8 @@ class Qwen4MoeExporter(BaseTextLLMExporter):
                 shutil.copy2(src, out_path / fname)
 
     def _write_generation_config(self) -> None:
-        from pathlib import Path
         import shutil
+        from pathlib import Path
 
         src_gen = Path(self.model_dir) / "generation_config.json"
         if src_gen.is_file():

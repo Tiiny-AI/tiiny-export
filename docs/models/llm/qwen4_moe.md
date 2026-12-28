@@ -41,3 +41,9 @@ tiiny-export \
 - Export requires sufficient host RAM/disk for the 128 PLE shards (~160 GB free disk recommended; PLE shards are quantized streaming shard-by-shard to 11.52 GB `Q4_0`).
 - Both `"full_attention"` and `"indexed_attention"` (emitted when re-saving `config.json` via `transformers >= 5.26`) are normalized automatically.
 - QSA Indexer (`indexer_budget=2048`) is not required on NPU; Craft executes dense causal `FlashAttention` over the 10 full-attention layers with HMFP8 KV cache (~1.34 GB at 128K context).
+
+## Optional one-token decoder
+
+For faster text generation on the 256K Fable5 export, see [scripts/qwen4_decode](../../../scripts/qwen4_decode/README.md). It compiles a one-token graph at O3 that also returns the 32 highest scores. It reuses the installed weights, keeps the recurrent state on the NPU between calls and falls back to the full scores when the fast read is not safe. The normal CLI export does not change.
+
+On a 48 GB Pocket, six English chats went from 20.73 to 24.04 tokens/s (median). All 1,533 generated token IDs and all finish reasons matched the original decoder across ten test cases.

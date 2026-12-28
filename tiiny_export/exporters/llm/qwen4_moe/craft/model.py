@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Generic, TypeVar
@@ -34,6 +33,7 @@ from tiiny_craft import (
     silu,
     softmax,
     sub,
+    topk,
     transpose,
 )
 from tiiny_craft.ops.activation import abs as craft_abs
@@ -144,9 +144,7 @@ class Qwen4MoeCraftConfig:
             tie_word_embeddings=bool(text.get("tie_word_embeddings", False)),
             hidden_act=str(text.get("hidden_act", "silu")),
             output_gate_type=str(text.get("output_gate_type") or text.get("hidden_act", "sigmoid")),
-            layer_types=tuple(
-                "full_attention" if lt == "indexed_attention" else lt for lt in text["layer_types"]
-            ),
+            layer_types=tuple("full_attention" if lt == "indexed_attention" else lt for lt in text["layer_types"]),
             linear_num_key_heads=int(text["linear_num_key_heads"]),
             linear_num_value_heads=int(text["linear_num_value_heads"]),
             linear_key_head_dim=int(text["linear_key_head_dim"]),
@@ -255,10 +253,7 @@ class Qwen4MoeGroupRMSNorm(nn.Module):
 
     def forward(self, hidden: Tensor) -> Tensor:
         g = self.group_size
-        streams = [
-            self.norms[i].forward(Slice(2, i * g, (i + 1) * g)(hidden))
-            for i in range(self.hc_count)
-        ]
+        streams = [self.norms[i].forward(Slice(2, i * g, (i + 1) * g)(hidden)) for i in range(self.hc_count)]
         return concat(streams, dim=2)
 
 
@@ -890,13 +885,9 @@ class Qwen4MoeLinearLayer(nn.Model):
 
 class Qwen4MoeLinearDecodeLayer(nn.Model):
     def __init__(self, config: Qwen4MoeCraftConfig, *, bits: int, ffn_bits: int, moe_bits: int) -> None:
-        self.attn_hyper_connection = Qwen4MoeGatedResidual(
-            config, sequence_length=1, bits=bits, use_combine=True
-        )
+        self.attn_hyper_connection = Qwen4MoeGatedResidual(config, sequence_length=1, bits=bits, use_combine=True)
         self.linear_attn = Qwen4MoeLinearAttention(config, sequence_length=1, bits=bits)
-        self.mlp_hyper_connection = Qwen4MoeGatedResidual(
-            config, sequence_length=1, bits=bits, use_combine=True
-        )
+        self.mlp_hyper_connection = Qwen4MoeGatedResidual(config, sequence_length=1, bits=bits, use_combine=True)
         self.mlp = Qwen4MoeSparseMLP(config, bits=moe_bits, shared_bits=ffn_bits)
 
     def forward(
@@ -953,13 +944,9 @@ class Qwen4MoeLinearPLEDecodeLayer(nn.Model):
 
     def __init__(self, config: Qwen4MoeCraftConfig, *, bits: int, ffn_bits: int, moe_bits: int) -> None:
         self.ple = Qwen4MoePLEBlock(config, sequence_length=1, bits=bits)
-        self.attn_hyper_connection = Qwen4MoeGatedResidual(
-            config, sequence_length=1, bits=bits, use_combine=True
-        )
+        self.attn_hyper_connection = Qwen4MoeGatedResidual(config, sequence_length=1, bits=bits, use_combine=True)
         self.linear_attn = Qwen4MoeLinearAttention(config, sequence_length=1, bits=bits)
-        self.mlp_hyper_connection = Qwen4MoeGatedResidual(
-            config, sequence_length=1, bits=bits, use_combine=True
-        )
+        self.mlp_hyper_connection = Qwen4MoeGatedResidual(config, sequence_length=1, bits=bits, use_combine=True)
         self.mlp = Qwen4MoeSparseMLP(config, bits=moe_bits, shared_bits=ffn_bits)
 
     def forward(
@@ -984,9 +971,7 @@ class Qwen4MoeHead(nn.Model):
     """Final hyper_connection_mixer (4 streams -> 1 stream) + lm_head."""
 
     def __init__(self, config: Qwen4MoeCraftConfig, *, bits: int, hc_bits: int) -> None:
-        self.hyper_connection_mixer = Qwen4MoeGatedResidual(
-            config, sequence_length=1, bits=hc_bits, use_combine=False
-        )
+        self.hyper_connection_mixer = Qwen4MoeGatedResidual(config, sequence_length=1, bits=hc_bits, use_combine=False)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bits=bits, bias=False)
         embed_key = f"{config.checkpoint_prefix}.embed_tokens.weight"
         self.set_checkpoint_bindings(
@@ -1002,3 +987,10 @@ class Qwen4MoeHead(nn.Model):
         last = gather(hyper, sub(current, 1), dim=1)
         mixed = self.hyper_connection_mixer.forward(last)
         return self.lm_head.forward(mixed)
+
+
+class Qwen4MoeShortlistHead(Qwen4MoeHead):
+    def forward(self, hyper: Tensor, current: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+        logits = super().forward(hyper, current)
+        scores, ids = topk(logits, k=32, dim=-1, algorithm="xh2_vp")
+        return logits, scores, ids

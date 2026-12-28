@@ -22,6 +22,7 @@ from tiiny_export.exporters.llm.qwen4_moe.craft.model import (
     Qwen4MoeLinearPLEDecodeLayer,
     Qwen4MoeLinearPLELayer,
     Qwen4MoeRope,
+    Qwen4MoeShortlistHead,
     Qwen4MoeStreamExpand,
 )
 
@@ -84,8 +85,11 @@ class Qwen4MoeGraph:
     sequence_length: int
     context_length: int
     precision: Qwen4MoePrecision
+    shortlist: bool = False
 
     def __post_init__(self) -> None:
+        if self.shortlist and self.sequence_length != 1:
+            raise ValueError("Shortlist output requires one-token decode")
         if self.sequence_length < 1 or self.context_length < self.sequence_length:
             raise ValueError("require 1 <= sequence_length <= context_length")
         if self.sequence_length != 1 and (self.sequence_length < 64 or self.sequence_length % 64):
@@ -124,7 +128,8 @@ class Qwen4MoeGraph:
 
     def linear_cache_specs(self) -> GDNCachePorts[tir.TensorSpec]:
         c = self.config
-        conv_dim = 2 * c.linear_num_key_heads * c.linear_key_head_dim + c.linear_num_value_heads * c.linear_value_head_dim
+        conv_dim = 2 * c.linear_num_key_heads * c.linear_key_head_dim
+        conv_dim += c.linear_num_value_heads * c.linear_value_head_dim
         return GDNCachePorts(
             tir.TensorSpec((1, conv_dim, c.linear_conv_kernel_dim)),
             tir.TensorSpec((1, c.linear_num_value_heads, c.linear_key_head_dim, c.linear_value_head_dim)),
@@ -200,7 +205,7 @@ class Qwen4MoeGraph:
                 )
             stages.append(stage)
 
-        head = Qwen4MoeHead(
+        head = (Qwen4MoeShortlistHead if self.shortlist else Qwen4MoeHead)(
             config,
             bits=self.precision.head_weights,
             hc_bits=self.precision.attention_weights,
@@ -256,15 +261,18 @@ class Qwen4MoeGraph:
             else:
                 hyper = builder.call(stage, hyper, valid_h, current_h, cos, sin, outputs=1)
 
-        logits = builder.call(head_stage, hyper, current_h, outputs=1)
+        short: dict[str, tir.TensorHandle] = {}
+        if self.shortlist:
+            logits, short["short_scores"], short["short_ids"] = builder.call(head_stage, hyper, current_h, outputs=3)
+        else:
+            logits = builder.call(head_stage, hyper, current_h, outputs=1)
         outputs: dict[str, tir.TensorHandle] = {"logits": logits}
         if ple_conv_out_h is not None:
             outputs["ple_conv_out"] = ple_conv_out_h
-        outputs.update(
-            (f"conv_{index}", value) for index, value in zip(self.linear_indices, conv_outputs, strict=True)
-        )
+        outputs.update((f"conv_{index}", value) for index, value in zip(self.linear_indices, conv_outputs, strict=True))
         if s == 1:
             outputs.update(
                 (f"state_{index}", value) for index, value in zip(self.linear_indices, state_outputs, strict=True)
             )
+        outputs.update(short)
         return builder.build(outputs)
