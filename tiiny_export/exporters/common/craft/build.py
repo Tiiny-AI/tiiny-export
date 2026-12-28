@@ -148,11 +148,7 @@ def _build_fingerprint(exporter) -> dict:
         spec = importlib.util.find_spec(name)
         if spec is not None and spec.submodule_search_locations:
             roots.extend(Path(path) for path in spec.submodule_search_locations)
-    sources = {
-        path.resolve()
-        for root in roots
-        for path in root.rglob("*.py")
-    }
+    sources = {path.resolve() for root in roots for path in root.rglob("*.py")}
     sources.update(path.resolve() for path in explicit_sources if path.is_file())
     digest = hashlib.sha256()
     for path in sorted(sources):
@@ -160,8 +156,8 @@ def _build_fingerprint(exporter) -> dict:
         digest.update(_cached_file_sha256(path))
     binaries = {path.resolve() for root in roots for path in root.rglob("*.so*") if path.is_file()}
     try:
-        from tiiny_ir.xh2.toolchain import hdpl_root as _hdpl_root
-        from tiiny_ir.xh2.toolchain import tool_path as _tool_path
+        from tiiny_ir.xh2.infra.toolchain import hdpl_root as _hdpl_root
+        from tiiny_ir.xh2.infra.toolchain import tool_path as _tool_path
     except Exception:
         _tool_path = None
         _hdpl_root = None
@@ -475,4 +471,3 @@ def copy_craft_assets(exporter, spec: ComponentSpec) -> None:
                 required=True,
             )
         )
-

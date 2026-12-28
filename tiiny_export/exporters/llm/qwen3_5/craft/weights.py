@@ -106,18 +106,8 @@ class ActivationTable:
         return torch.cat((values, scales, cuts.to(torch.float16))).numpy()
 
 
-def register_constants(graph: Any, registry: BindingRegistry) -> None:
+def _register_rotary_constants(graph: Any, registry: BindingRegistry) -> None:
     config: Qwen35CraftConfig = graph.config
-    precision = graph.precision
-    for kind in ("silu", "sigmoid", "softplus"):
-        registry.register_constant(
-            f"model.activation.{kind}", shape=(280,), dtype="float16", builder=ActivationTable(kind),
-        )
-    if graph.sequence_length != 1:
-        registry.register_constant(
-            "model.activation.exp", shape=(280,), dtype="float16", builder=ActivationTable("exp"),
-        )
-
     rotary = (graph.context_length, config.rotary_dim)
     registry.register_constant(
         "model.rotary.cos", shape=rotary, dtype="float16", builder=RopeTable(config, graph.context_length, "cos")
@@ -130,7 +120,50 @@ def register_constants(graph: Any, registry: BindingRegistry) -> None:
         registry.register_constant(
             f"model.rotary.{name}", shape=(config.rotary_dim,), dtype="float16", builder=_constant(value)
         )
+
+
+def register_mtp_constants(graph: Any, registry: BindingRegistry) -> None:
+    for kind in ("silu", "sigmoid"):
+        registry.register_constant(
+            f"model.activation.{kind}", shape=(280,), dtype="float16", builder=ActivationTable(kind),
+        )
+    _register_rotary_constants(graph, registry)
+
+
+def register_constants(graph: Any, registry: BindingRegistry) -> None:
+    config: Qwen35CraftConfig = graph.config
+    precision = graph.precision
+    for kind in ("silu", "sigmoid", "softplus"):
+        registry.register_constant(
+            f"model.activation.{kind}", shape=(280,), dtype="float16", builder=ActivationTable(kind),
+        )
     if graph.sequence_length > 1:
+        registry.register_constant(
+            "model.activation.exp", shape=(280,), dtype="float16", builder=ActivationTable("exp"),
+        )
+
+    _register_rotary_constants(graph, registry)
+    if 1 < graph.sequence_length < 64:
+        s = graph.sequence_length
+        registry.register_constant(
+            "model.gdn.wy_mask_incl",
+            shape=(1, 1, s, s),
+            dtype="float16",
+            builder=_constant(np.tril(np.ones((1, 1, s, s), dtype=np.float16))),
+        )
+        registry.register_constant(
+            "model.gdn.wy_mask_strict",
+            shape=(1, 1, s, s),
+            dtype="float16",
+            builder=_constant(np.tril(np.ones((1, 1, s, s), dtype=np.float16), k=-1)),
+        )
+        registry.register_constant(
+            "model.gdn.wy_eye",
+            shape=(1, 1, s, s),
+            dtype="float16",
+            builder=_constant(np.eye(s, dtype=np.float16).reshape(1, 1, s, s)),
+        )
+    if graph.sequence_length >= 64:
         cumsum = quantize_ssfp_linear(
             np.tril(np.ones((64, 64), dtype=np.float16)), bits=precision.attention_weights,
         )

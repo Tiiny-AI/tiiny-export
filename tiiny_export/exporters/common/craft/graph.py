@@ -58,7 +58,7 @@ class GraphBuilder:
         parameter_rows=None,
         layer_ports=None,
         native_io: bool = False,
-        codegen_backend: Literal["cpp-v2", "llvm", "binary"] | None = None,
+        codegen_backend: Literal["cpp-v2", "llvm"] | None = None,
     ) -> tir.Stage:
         if indices is None and parameter_rows is None and repeated:
             indices = range(count)
@@ -87,9 +87,7 @@ class GraphBuilder:
         return tir.PortNaming(
             inputs=tuple(inputs),
             outputs=tuple(outputs),
-            layer_input_format=(
-                self._layer_input_format if layer_input_format is None else layer_input_format
-            ),
+            layer_input_format=(self._layer_input_format if layer_input_format is None else layer_input_format),
             scratch="sdk_scratch",
         )
 

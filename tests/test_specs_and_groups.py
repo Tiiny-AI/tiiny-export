@@ -195,7 +195,8 @@ BASELINE_IMAGE_GEN_QUANT = {
 def test_all_model_types_specs_and_groups(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(registry, "check_transformers_lib_version", lambda **kw: True)
     model_types = registry.list_model_types()
-    assert len(model_types) == 84
+    assert len(model_types) == 86
+    assert "muse_glimmer_1_5_30b" in model_types
     (tmp_path / "config.json").write_text("{}")
 
     for model_type in model_types:
@@ -209,6 +210,8 @@ def test_all_model_types_specs_and_groups(monkeypatch, tmp_path: Path) -> None:
             model_dir=str(tmp_path),
         )
         specs = exporter._build_component_specs()
+        post_steps = exporter._build_post_steps()
+        assert post_steps, f"{model_type}: empty post steps"
         groups = craft_build_groups(exporter)
         craft_specs = {s.name for s in specs if s.enabled and s.kind == "craft"}
         owned = [comp for g in groups.values() for comp in g.components]

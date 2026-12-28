@@ -3,6 +3,7 @@
 Pages are organized by exporter family. Types in one family share implementation, while `specs.py` fixes their model defaults, layers, buckets, and resources.
 
 - [LLM and Vision-Language Families](llm/README.md): index of text, MoE, hybrid, and VLM exporters
+- [Muse Glimmer 1.5 30B](llm/muse_glimmer.md) with text and single-image support
 - [Nemotron-H / Nemotron 3 Nano 4B](llm/nemotron_h.md): native Mamba2/attention/MLP component export and state validation
 - [Qwen3 Text LLM](llm/qwen3.md): dense text decoding on the native Craft MLIR backend
 - [Llama and MiniCPM5 Text LLM](llm/llama.md)

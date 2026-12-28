@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Literal
 
 
-BackendKind = Literal["cpp-v2", "binary"]
+BackendKind = Literal["cpp-v2", "llvm"]
 
 
 def decompose_static_windows(

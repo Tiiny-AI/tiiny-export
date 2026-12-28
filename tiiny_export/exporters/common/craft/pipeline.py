@@ -202,6 +202,15 @@ def _compile_report_summary(compiled: Any) -> str | None:
     return ", ".join(parts) if parts else None
 
 
+def _has_external_stages(program: Any) -> bool:
+    import tiiny_ir as tir
+
+    external_type = getattr(tir, "ExternalStage", None)
+    if external_type is None:
+        return False
+    return any(isinstance(stage, external_type) for stage in getattr(program, "following", ()))
+
+
 def _prepare_graph_spec(
     spec: CraftGraphSpec,
     *,
@@ -231,27 +240,33 @@ def _prepare_graph_spec(
         opt_bits.append(f"jobs={opts.jobs}")
     _worker_log("craft:compile", f"start {spec.name} ({', '.join(opt_bits)})")
 
-    t0 = time.monotonic()
-    plan = spec.plan
-    block_count = len(getattr(getattr(plan, "lowered", None), "blocks", ()) or ())
-    _worker_log(
-        "craft:compile",
-        f"captured plan ({block_count} block(s)) in {fmt_elapsed(time.monotonic() - t0)}",
-    )
     graph_debug_dir.mkdir(parents=True, exist_ok=True)
     index_path = graph_debug_dir / "index.json"
     document: dict[str, Any] | None = None
+    has_external = _has_external_stages(spec.program)
 
-    if emit_ir == "always" or (emit_ir == "auto" and not index_path.is_file()):
+    if has_external:
+        prepare_target: Any = spec.program
+        _worker_log("craft:compile", f"external stages detected; skipping plan capture/debug IR for {spec.name}")
+    else:
         t0 = time.monotonic()
-        with spec.debug_plan.reuse():
-            document = emit_program_artifacts(spec.program, graph_debug_dir, block_names=spec.block_names)
-        _worker_log("craft:compile", f"emitted debug IR in {fmt_elapsed(time.monotonic() - t0)}")
+        plan = spec.plan
+        prepare_target = plan
+        block_count = len(getattr(getattr(plan, "lowered", None), "blocks", ()) or ())
+        _worker_log(
+            "craft:compile",
+            f"captured plan ({block_count} block(s)) in {fmt_elapsed(time.monotonic() - t0)}",
+        )
+        if emit_ir == "always" or (emit_ir == "auto" and not index_path.is_file()):
+            t0 = time.monotonic()
+            with spec.debug_plan.reuse():
+                document = emit_program_artifacts(spec.program, graph_debug_dir, block_names=spec.block_names)
+            _worker_log("craft:compile", f"emitted debug IR in {fmt_elapsed(time.monotonic() - t0)}")
 
     _worker_log("craft:compile", f"preparing {spec.name} ...")
     t0 = time.monotonic()
     compiled = tir.prepare(
-        plan,
+        prepare_target,
         options=spec.compile_options,
         cache_dir=sdk_cache_dir,
         name=spec.name,
@@ -269,7 +284,10 @@ def _prepare_graph_spec(
     audit = resolver.validate_compiled_weights(compiled, registry=spec.registry)
     if transform_compiled is not None:
         compiled = transform_compiled(spec, compiled, graph_debug_dir)
-    if emit_ir == "auto" and document is None:
+    if has_external:
+        if emit_ir != "never":
+            document = {"version": 1, "purpose": "debug_only", "external_stages": True}
+    elif emit_ir == "auto" and document is None:
         had_miss = compiled.report is not None and (
             not compiled.schedule_hit or any(not block.cache_hit for block in compiled.report.blocks)
         )

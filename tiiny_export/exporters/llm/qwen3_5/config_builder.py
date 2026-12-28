@@ -26,24 +26,76 @@ class Qwen3_5ConfigBuilder:
     def _package_relative(self, path: str) -> str:
         return os.path.relpath(path, self.output_dir) if os.path.isabs(path) else path
 
+    def _required_artifact(self, path: str | None, *, label: str) -> str:
+        if not path:
+            raise RuntimeError(f"Missing Craft {label}")
+        return self._package_relative(path)
+
     def build(self, *, artifact_registry: ArtifactRegistry, text_config: dict) -> dict:
         text_config = dict(text_config)
+        manifest_components = ("llm", "mtp", "vision_encoder") if self.cfg.mtp_enabled else ("llm", "vision_encoder")
         weight_manifests = {
             component: self._package_relative(path)
-            for component, path in artifact_registry.get_weight_manifests(("llm", "vision_encoder")).items()
+            for component, path in artifact_registry.get_weight_manifests(manifest_components).items()
         }
         if artifact_registry.get_craft_component("llm") is None or "llm" not in weight_manifests:
             raise RuntimeError("Missing materialized Craft llm component")
         text_config["weight_manifests"] = weight_manifests
         text_config.update(backend="craft")
-        for mode, length in (
+        llm_modes: list[tuple[str, int]] = [
             ("prefill", max(self.cfg.input_sequence_lengths)),
             ("decode", min(self.cfg.input_sequence_lengths)),
-        ):
+        ]
+        if self.cfg.mtp_enabled:
+            verify_len = self.cfg.verify_sequence_length
+            assert verify_len is not None
+            llm_modes.append(("verify", verify_len))
+        for mode, length in llm_modes:
             ports = artifact_registry.get_craft_port("llm", length)
-            if not ports:
-                raise RuntimeError(f"Missing Craft llm[{length}] port metadata")
-            text_config[f"{mode}_ports_path"] = self._package_relative(ports)
+            text_config[f"{mode}_ports_path"] = self._required_artifact(
+                ports, label=f"llm[{length}] port metadata"
+            )
+        if self.cfg.mtp_enabled:
+            if artifact_registry.get_craft_component("mtp") is None or "mtp" not in weight_manifests:
+                raise RuntimeError("Missing materialized Craft mtp component")
+            mtp_prefill = max(self.cfg.mtp_sequence_lengths)
+            mtp_decode = min(self.cfg.mtp_sequence_lengths)
+            mtp_catchup = self.cfg.mtp_num_draft_tokens
+            if mtp_catchup not in self.cfg.mtp_sequence_lengths:
+                raise RuntimeError(
+                    f"MTP catchup length {mtp_catchup} must appear in mtp_sequence_lengths "
+                    f"{self.cfg.mtp_sequence_lengths!r}"
+                )
+            verify_len = self.cfg.verify_sequence_length
+            assert verify_len is not None
+            text_config["mtp"] = {
+                "num_draft_tokens": self.cfg.mtp_num_draft_tokens,
+                "verify_length": verify_len,
+                "prefill_path": self._required_artifact(
+                    artifact_registry.get_hmm("mtp", mtp_prefill), label=f"mtp[{mtp_prefill}] HMM"
+                ),
+                "prefill_ports_path": self._required_artifact(
+                    artifact_registry.get_craft_port("mtp", mtp_prefill), label=f"mtp[{mtp_prefill}] ports"
+                ),
+                "catchup_path": self._required_artifact(
+                    artifact_registry.get_hmm("mtp", mtp_catchup), label=f"mtp[{mtp_catchup}] HMM"
+                ),
+                "catchup_ports_path": self._required_artifact(
+                    artifact_registry.get_craft_port("mtp", mtp_catchup), label=f"mtp[{mtp_catchup}] ports"
+                ),
+                "decode_path": self._required_artifact(
+                    artifact_registry.get_hmm("mtp", mtp_decode), label=f"mtp[{mtp_decode}] HMM"
+                ),
+                "decode_ports_path": self._required_artifact(
+                    artifact_registry.get_craft_port("mtp", mtp_decode), label=f"mtp[{mtp_decode}] ports"
+                ),
+                "commit_path": self._required_artifact(
+                    artifact_registry.get_hmm("gdn_commit", verify_len), label=f"gdn_commit[{verify_len}] HMM"
+                ),
+                "commit_ports_path": self._required_artifact(
+                    artifact_registry.get_craft_port("gdn_commit", verify_len), label=f"gdn_commit[{verify_len}] ports"
+                ),
+            }
         metadata = get_vision_metadata(self.model_dir)
         patch_size, merge_size = metadata["patch_size"], metadata["spatial_merge_size"]
         document = {

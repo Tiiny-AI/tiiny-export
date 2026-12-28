@@ -106,6 +106,14 @@ def test_safetensors_indexing(tmp_path: Path, monkeypatch) -> None:
     import sys
     import types
 
+    # The resolver imported below captures the stub types at module scope.
+    # Restore its import along with the stubs before real Craft sessions run.
+    import tiiny_export.exporters.common.craft as craft
+
+    name = f"{craft.__name__}.weights"
+    monkeypatch.setattr(craft, "weights", None, raising=False)
+    monkeypatch.setitem(sys.modules, name, None)
+    del sys.modules[name]
     for mod_name in (
         "tiiny_craft",
         "tiiny_craft.weights",

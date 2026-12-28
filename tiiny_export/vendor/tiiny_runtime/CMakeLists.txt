@@ -48,3 +48,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 
     install(TARGETS _xh2_direct DESTINATION tiiny_runtime)
 endif()
+
+option(TIINY_XH2_BUILD_TESTS "Build the O_DIRECT reader unit test" OFF)
+if(TIINY_XH2_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    enable_testing()
+    add_executable(odirect_reader_test csrc/tests/odirect_reader_test.cpp)
+    target_include_directories(odirect_reader_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/csrc")
+    target_compile_options(odirect_reader_test PRIVATE -g -fsanitize=address,undefined -fno-sanitize-recover=all)
+    target_link_options(odirect_reader_test PRIVATE -fsanitize=address,undefined)
+    add_test(NAME odirect_reader COMMAND odirect_reader_test)
+endif()

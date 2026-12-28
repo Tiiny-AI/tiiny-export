@@ -51,7 +51,7 @@ def emit_program_artifacts(
             hmint.register_dialect(context)
             xh2.register_dialect(context)
             module = ir.Module.parse(block.bytecode)
-            entry, = module.body.operations
+            (entry,) = module.body.operations
             source_name = entry.location.name_str if entry.location.is_a_name() else "entry"
             label = names.get(source_name, _snake_name(source_name))
             if not re.fullmatch(r"[a-z][a-z0-9_]*", label):
@@ -81,22 +81,29 @@ def emit_program_artifacts(
                 }
                 blocks.append(artifact)
                 published[identity] = artifact
-        invocations.append({
-            "adapter": block.adapter,
-            "block": published[identity]["name"],
-            "inputs": list(block.input_types),
-            "outputs": list(block.output_types),
-            "constants": [
-                {
-                    "slot": constant.name, "shape": list(constant.spec.shape), "dtype": constant.spec.dtype,
-                    "checkpoints": list(constant.checkpoint_keys),
-                    "bindings": [_binding_manifest(key, recipe) for key, recipe
-                                 in zip(constant.checkpoint_keys, constant.recipes, strict=True)]
-                    if constant.recipes else [],
-                }
-                for constant in block.constants
-            ],
-        })
+        invocations.append(
+            {
+                "adapter": block.adapter,
+                "block": published[identity]["name"],
+                "inputs": list(block.input_types),
+                "outputs": list(block.output_types),
+                "constants": [
+                    {
+                        "slot": constant.name,
+                        "shape": list(constant.spec.shape),
+                        "dtype": constant.spec.dtype,
+                        "checkpoints": list(constant.checkpoint_keys),
+                        "bindings": [
+                            _binding_manifest(key, recipe)
+                            for key, recipe in zip(constant.checkpoint_keys, constant.recipes, strict=True)
+                        ]
+                        if constant.recipes
+                        else [],
+                    }
+                    for constant in block.constants
+                ],
+            }
+        )
 
     calls = []
     adapters = {invocation["adapter"]: invocation["block"] for invocation in invocations}
@@ -108,19 +115,79 @@ def emit_program_artifacts(
             else:
                 yield statement, loops
 
+    dataflow_meta: dict[str, Any] | None = None
     if lowered.dataflow is not None:
-        for call, loops in visit(lowered.dataflow.body):
-            calls.append({
-                "adapter": f"sdk_invoke_{call.stage}",
-                "block": adapters[f"sdk_invoke_{call.stage}"],
-                "inputs": list(call.inputs),
-                "outputs": list(call.outputs),
-                "iterations": prod(loop.steps for loop in loops),
-                "loops": [
-                    {"capacity": loop.steps, "length": loop.length, "tile": loop.tile, "index": loop.index}
-                    for loop in loops
-                ],
-            })
+        flow = lowered.dataflow
+        for call, loops in visit(flow.body):
+            calls.append(
+                {
+                    "adapter": f"sdk_invoke_{call.stage}",
+                    "block": adapters[f"sdk_invoke_{call.stage}"],
+                    "inputs": list(call.inputs),
+                    "outputs": list(call.outputs),
+                    "iterations": prod(loop.steps for loop in loops),
+                    "loops": [
+                        {"capacity": loop.steps, "length": loop.length, "tile": loop.tile, "index": loop.index}
+                        for loop in loops
+                    ],
+                }
+            )
+        dataflow_meta = {
+            "arguments": [
+                {"name": port.name, "shape": list(port.spec.shape), "dtype": port.spec.dtype} for port in flow.arguments
+            ],
+            "results": list(flow.results),
+            "buffers": [
+                {"name": buf.name, "shape": list(buf.spec.shape), "dtype": buf.spec.dtype} for buf in flow.buffers
+            ],
+            "readonly": [
+                {"name": port.name, "shape": list(port.spec.shape), "dtype": port.spec.dtype}
+                for port, _ in flow.readonly
+            ],
+            "views": [
+                {
+                    "name": view.tensor.name,
+                    "source": view.source.name,
+                    "shape": list(view.tensor.spec.shape),
+                    "dtype": view.tensor.spec.dtype,
+                    "offset": view.offset,
+                    "index": view.index,
+                    "step": view.step,
+                    "count": view.count,
+                    "axis": view.axis,
+                    "axis_origin": view.axis_origin,
+                    "axis_step": view.axis_step,
+                    "native": view.native,
+                }
+                for view in flow.views
+            ],
+            "input_partitions": [
+                {
+                    "tensor": part_grp.tensor.name,
+                    "axis": part_grp.axis,
+                    "shape": list(part_grp.tensor.spec.shape),
+                    "dtype": part_grp.tensor.spec.dtype,
+                    "parts": [
+                        {"name": part.name, "shape": list(part.spec.shape), "dtype": part.spec.dtype}
+                        for part in part_grp.parts
+                    ],
+                }
+                for part_grp in flow.input_partitions
+            ],
+            "result_partitions": [
+                {
+                    "tensor": part_grp.tensor.name,
+                    "axis": part_grp.axis,
+                    "shape": list(part_grp.tensor.spec.shape),
+                    "dtype": part_grp.tensor.spec.dtype,
+                    "parts": [
+                        {"name": part.name, "shape": list(part.spec.shape), "dtype": part.spec.dtype}
+                        for part in part_grp.parts
+                    ],
+                }
+                for part_grp in flow.result_partitions
+            ],
+        }
     schedule_header = [
         f"// {call['adapter']} [{call['block']}]: ({', '.join(call['inputs'])}) -> ({', '.join(call['outputs'])})"
         for call in calls
@@ -135,6 +202,8 @@ def emit_program_artifacts(
         "invocations": invocations,
         "calls": calls,
     }
+    if dataflow_meta is not None:
+        document["dataflow"] = dataflow_meta
     write_json(target / "index.json", document)
     return document
 

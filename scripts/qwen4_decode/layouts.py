@@ -5,7 +5,7 @@ from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
-from tiiny_ir.xh2 import package as sdk
+from tiiny_ir.xh2.deploy import export as sdk
 
 
 def bindings(index):
@@ -83,7 +83,7 @@ def samples(graph, grouped, keys, seed, work):
 
         def store(self, data, req, **kwargs):
             if req.transform_id:
-                self.buf[req.transform_id] = data
+                self.buf[req.transform_id] = data if isinstance(data, (bytes, memoryview)) else b"".join(data)
             return 0
 
     writer = Capture()

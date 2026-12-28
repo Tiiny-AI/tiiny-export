@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import torch
 from safetensors.torch import save_file
@@ -12,13 +13,53 @@ from safetensors.torch import save_file
 from ..component_spec import CraftBundle, CraftComponent, CraftGraph, CraftWeightPackage
 
 
+_TORCH_DTYPES: dict[str, torch.dtype] = {
+    "torch.float16": torch.float16,
+    "float16": torch.float16,
+    "torch.bfloat16": torch.bfloat16,
+    "bfloat16": torch.bfloat16,
+    "torch.float32": torch.float32,
+    "float32": torch.float32,
+}
+
+
 @dataclass(frozen=True)
 class LookupAsset:
-    """A checkpoint table indexed by the runtime, with an optional export-time scale."""
+    """A checkpoint table indexed by the runtime, with optional scaling, zero-prefixing, or multi-tensor layout."""
 
-    source: str
-    shape: tuple[int, ...]
+    source: str = ""
+    shape: tuple[int, ...] = ()
     scale: float | None = None
+    target_key: str = "weight"
+    dtype: str = "torch.float16"
+    prepend_zeros: bool = False
+    tensors: dict[str, dict[str, Any]] | None = None
+
+
+def _build_lookup_tensor(
+    resolver,
+    *,
+    source: str,
+    shape: tuple[int, ...],
+    dtype_name: str,
+    scale: float | None = None,
+    prepend_zeros: bool = False,
+) -> torch.Tensor:
+    target_dtype = _TORCH_DTYPES.get(dtype_name)
+    if target_dtype is None:
+        raise ValueError(f"unsupported lookup asset dtype {dtype_name!r} for {source!r}")
+    values = torch.from_numpy(resolver.read_checkpoint(source).copy()).to(target_dtype).contiguous()
+    if prepend_zeros:
+        values = torch.cat((torch.zeros_like(values), values), dim=0).contiguous()
+    if tuple(values.shape) != tuple(shape) or not torch.isfinite(values).all():
+        raise ValueError(f"{source}: embedding must be finite and match {shape}, got {tuple(values.shape)}")
+    if scale is not None:
+        if not math.isfinite(scale) or scale <= 0:
+            raise ValueError("embedding_scale must be finite and positive")
+        values = (values * torch.tensor(scale, dtype=target_dtype)).contiguous()
+        if not torch.isfinite(values).all():
+            raise ValueError("scaled embedding is not finite")
+    return values
 
 
 def materialize_lookup_assets(
@@ -35,16 +76,28 @@ def materialize_lookup_assets(
             raise ValueError(f"invalid or duplicate lookup asset filename: {name!r}")
         if not isinstance(asset, LookupAsset):
             raise TypeError("lookup assets require LookupAsset declarations")
-        values = torch.from_numpy(resolver.read_checkpoint(asset.source).copy()).to(torch.float16).contiguous()
-        if tuple(values.shape) != tuple(asset.shape) or not torch.isfinite(values).all():
-            raise ValueError(f"{asset.source}: embedding must be finite and match {asset.shape}")
-        if asset.scale is not None:
-            if not math.isfinite(asset.scale) or asset.scale <= 0:
-                raise ValueError("embedding_scale must be finite and positive")
-            values = (values * torch.tensor(asset.scale, dtype=torch.float16)).contiguous()
-            if not torch.isfinite(values).all():
-                raise ValueError("scaled embedding is not finite")
-        save_file({"weight": values}, str(root / name))
+        if asset.tensors:
+            payload: dict[str, torch.Tensor] = {}
+            for key, entry in asset.tensors.items():
+                payload[key] = _build_lookup_tensor(
+                    resolver,
+                    source=str(entry["source"]),
+                    shape=tuple(int(dim) for dim in entry["shape"]),
+                    dtype_name=str(entry.get("dtype", asset.dtype)),
+                    scale=entry.get("scale", asset.scale),
+                    prepend_zeros=bool(entry.get("prepend_zeros", False)),
+                )
+            save_file(payload, str(root / name))
+        else:
+            values = _build_lookup_tensor(
+                resolver,
+                source=asset.source,
+                shape=asset.shape,
+                dtype_name=asset.dtype,
+                scale=asset.scale,
+                prepend_zeros=asset.prepend_zeros,
+            )
+            save_file({asset.target_key: values}, str(root / name))
         written[name] = name
     return written
 

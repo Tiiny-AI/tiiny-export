@@ -100,7 +100,6 @@ def _torch_packed_kv_cache(
     return cache
 
 
-
 def qkv_workspace_specs(
     shape: tuple[int, ...],
     *,
@@ -226,7 +225,7 @@ def bind_static_attention(
     heads: int | None = None,
     width: int | None = None,
     capacity: int | None = None,
-    backend: BackendKind = "binary",
+    backend: BackendKind = "llvm",
     native_io: bool = True,
     prescaled: bool = True,
     head_tile: int | None = None,

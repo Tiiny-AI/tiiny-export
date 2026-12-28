@@ -11,12 +11,13 @@ Select a family page for supported model types, stages, bucket capacities, and e
 | [MiniCPM-V 4.5](minicpmv4_5.md) | `minicpmv4_5` | `llm.minicpmv4_5` | `craft` |
 | [MiniCPM-V 4.6](minicpmv4_6.md) | `minicpmv4_6` | `llm.minicpmv4_6` | `craft` |
 | [Ministral 3](ministral3.md) | `ministral_3_3b`, `ministral_3_8b` | `llm.ministral3` | `craft` |
+| [Muse Glimmer 1.5 30B](muse_glimmer.md) | `muse_glimmer_1_5_30b` | `llm.muse_glimmer` | `craft` |
 | [Nemotron-H](nemotron_h.md) | `nemotron3_nano_4b` | `llm.nemotron_h` | `craft` |
 | [Qwen3](qwen3.md) | `qwen3_0.6b`, `qwen3_4b`, `qwen3_8b` | `llm.qwen3` | `craft` |
 | [Qwen3 MoE](qwen3_moe.md) | `qwen3_30b_a3b` | `llm.qwen3_moe` | `craft` |
 | [Qwen3-VL](qwen3-vl.md) | `qwen3_vl_4b`, `qwen3_vl_8b` | `llm.qwen3_vl` | `craft` |
 | [Qwen3 MoE-VL](qwen3_moe_vl.md) | `qwen3_vl_30b_a3b` | `llm.qwen3_moe_vl` | `craft` |
-| [Qwen3.5](qwen3_5.md) | `qwen3_5_0.8b`, `qwen3_5_2b`, `qwen3_5_4b`, `qwen3_5_9b`, `qwen3_5_27b` | `llm.qwen3_5` | `craft` |
+| [Qwen3.5](qwen3_5.md) | `qwen3_5_0.8b`, `qwen3_5_2b`, `qwen3_5_4b`, `qwen3_5_9b`, `qwen3_5_9b_mtp`, `qwen3_5_27b` | `llm.qwen3_5` | `craft` |
 | [Qwen3.5 / 3.6 MoE](qwen3_5_moe.md) | `qwen3_5_35b_a3b`, `qwen3_6_35b_a3b` | `llm.qwen3_5_moe` | `craft` |
 | [Qwen4 MoE](qwen4_moe.md) | `qwen4_35b_a3b`, `qwen4_35b_a3b_256k` | `llm.qwen4_moe` | `craft` |
 
