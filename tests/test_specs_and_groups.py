@@ -197,6 +197,7 @@ BASELINE_IMAGE_GEN_QUANT = {
 def test_all_model_types_specs_and_groups(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(registry, "check_transformers_lib_version", lambda **kw: True)
     model_types = registry.list_model_types()
+    assert "fish_drama3" in model_types
     assert "muse_glimmer_1_5_30b" in model_types
     (tmp_path / "config.json").write_text("{}")
 

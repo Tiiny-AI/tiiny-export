@@ -90,6 +90,7 @@ tokenizer/processor assets. Follow the linked README for each demo.
 | `sensenova_image_base` | [image_gen/sensenova](tiiny_example/image_gen/sensenova/README.md) |
 | `sd3.5_medium`, `sd3.5_large`, `sd3.5_large_turbo` | [image_gen/stable_diffusion_3_5](tiiny_example/image_gen/stable_diffusion_3_5/README.md) |
 | `z_image_turbo`, `z_image_base` | [image_gen/z_image_turbo](tiiny_example/image_gen/z_image_turbo/README.md) |
+| `fish_drama3` | [tts/fish_drama3](tiiny_example/tts/fish_drama3/README.md) |
 | `omnivoice` | [tts/omnivoice](tiiny_example/tts/omnivoice/README.md) |
 | `qwen3_tts_0.6b_base`, `qwen3_tts_1.7b_base`, `qwen3_tts_1.7b_voice_design`, `qwen3_tts_0.6b_custom_voice`, `qwen3_tts_1.7b_custom_voice` | [tts/qwen3_tts](tiiny_example/tts/qwen3_tts/README.md) |
 | `cosyvoice3_0.5b_rl` | [tts/cosyvoice3](tiiny_example/tts/cosyvoice3/README.md) |

@@ -22,7 +22,7 @@ def _parse_csv(value: str | None) -> set[str] | None:
 def _add_common_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--model-type", required=True, choices=list_model_types(), help="Model type to export")
     parser.add_argument("--model-dir", default=None, help="Path to model directory (overrides config default)")
-    parser.add_argument("--context-length", help="Muse Glimmer context in tokens or K units (default 64K, max 256K)")
+    parser.add_argument("--context-length", help="Context length in tokens or K units for Muse Glimmer or Fish Drama 3")
     parser.add_argument("--dflash2", metavar="DIR", help="Include the local Muse Glimmer DFlash-2 assistant checkpoint")
     parser.add_argument("--project-root", default=os.getcwd())
     parser.add_argument("--work-dir", default="work_dirs")

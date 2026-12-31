@@ -318,6 +318,11 @@ _EXPORTER_SPECS: dict[str, ExporterSpec] = {
         transformers_require_min="5.0.0",
     ),
     # ── TTS ────────────────────────────────────────────────────────
+    "fish_drama3": ExporterSpec(
+        "tiiny_export.exporters.tts.fish_drama3.exporter",
+        exporter_kwargs=("context_length", "codec_dir"),
+        transformers_require_min="5.0.0",
+    ),
     "omnivoice": ExporterSpec(
         "tiiny_export.exporters.tts.omnivoice.exporter",
         exporter_kwargs=("weight_bits", "act_bits"),

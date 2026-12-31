@@ -44,6 +44,7 @@ Pages are organized by exporter family. Types in one family share implementation
 - [SenseNova U1 / U1.5](image-gen/sensenova.md): multimodal image/prompt/text LLM and pixel-head export
 - [Qwen Image 2.1](image-gen/qwenimage21.md): cached conditioning/denoising DiT, Qwen3-VL text/vision, and VAE export
 - [Text-to-Speech (TTS)](tts/README.md)
+- [Fish Audio Drama 3](tts/fish_drama3.md) with a hybrid MoE backbone, Codebook-MTP and streaming DAC codec
 - [OmniVoice](tts/omnivoice.md): masked generative denoiser, DAC codec head/tail, and reference audio encoder export
 - [Qwen3-TTS](tts/qwen3_tts.md): CustomVoice, VoiceDesign, and Base voice-cloning codec/vocoder export
 - [CosyVoice3 RL](tts/cosyvoice3.md): Qwen2 RL language model, multi-bucket CFG flow, and causal HiFT vocoder export
